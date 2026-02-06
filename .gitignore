@@ -1,0 +1,22 @@
+# VS Code
+.vscode/
+
+# protobuf (do not upload)
+src/protobuf-3.15.8/
+src/protobuf/
+
+# generic build artifacts
+build/
+dist/
+out/
+bin/
+obj/
+target/
+*.a
+*.o
+*.so
+*.elf
+*.hex
+*.bin
+*.map
+*.log
