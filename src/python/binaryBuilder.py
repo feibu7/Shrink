@@ -87,7 +87,7 @@ class BinaryBuilder():
             s.name = sec.name
 
             # The following sections only exist in the process memory space
-            if s.name == C.SEC_TM_CLONE or s.name == C.SEC_BSS or s.name== C.SEC_RAND:
+            if s.name == C.SEC_TM_CLONE or s.name == C.SEC_BSS:
                 continue
 
             s.sz = sec['sh_size']
@@ -122,7 +122,7 @@ class BinaryBuilder():
         textSection = sectionChunk
 
         shrink_begin = self.EI.shrinkObjStartFromText
-        shrink_end   = self.EI.shrinkObjStartFromText + self.EI.reorderedObjSize
+        shrink_end   = self.EI.shrinkObjStartFromText + self.EI.shrinkedObjSize
 
         # delete 模式：拼 keptBB（按原始顺序最稳）
         kept = sorted(self.keptBBContainer, key=lambda b: b.offsetFromSection)
@@ -394,7 +394,7 @@ class BinaryBuilder():
                 self.instBin += self.PK(FMT.LONG, new_addend)
                 patchCtr += 1
 
-            # if self.EI.isInReorderRange(addend):
+            # if self.EI.isInShrinkRange(addend):
             #     newAddend = self.EI.getBBlByVA(addend).newVA
             #     self.instBin += self.PK(FMT.LONG, newAddend)
             #     patchCtr += 1
@@ -413,7 +413,7 @@ class BinaryBuilder():
         patchCtr = 0
         symOffset = 0
         randRangeBottom = self.EI._getTextSecVA() + self.EI.shrinkObjStartFromText
-        randRangeTop = randRangeBottom + self.EI.reorderedObjSize
+        randRangeTop = randRangeBottom + self.EI.shrinkedObjSize
 
         # [FIXME] Define a temporary bag to contain symval and symsize
         #         Ugly hack - it arises from the discrepancy of the function (symbol) size
@@ -479,7 +479,7 @@ class BinaryBuilder():
         # TODO: Check if init_array has relavant values in PIC/PIE
         if fixups:
             for i, FI in enumerate(fixups):
-                if self.EI.isInReorderRange(FI.refTo):
+                if self.EI.isInShrinkRange(FI.refTo):
                     newRefTo = FI.newRefTo
                     self.instBin += struct.pack(self.getFormat(FI.derefSz), newRefTo)
                     Init_bytes += struct.pack(self.getFormat(FI.derefSz), newRefTo)
@@ -496,7 +496,7 @@ class BinaryBuilder():
         self.instBin += sectionChunk[pos:]
         Init_bytes += sectionChunk[pos:]
 
-        # logging.info("Init(hex) = %s", " ".join(f"{b:02x}" for b in Init_bytes))
+        logging.info("Init(hex) = %s", " ".join(f"{b:02x}" for b in Init_bytes))
         self.memo.numInitArrayPatch += patchCtr
 
     def patchFiniArray(self, secName, sectionChunk, fixups):
@@ -516,7 +516,7 @@ class BinaryBuilder():
         # TODO: Check if fini_array has relavant values in PIC/PIE
         if fixups:
             for i, FI in enumerate(fixups):
-                if self.EI.isInReorderRange(FI.refTo):
+                if self.EI.isInShrinkRange(FI.refTo):
                     newRefTo = FI.newRefTo
                     self.instBin += struct.pack(self.getFormat(FI.derefSz), newRefTo)
                     Fini_bytes += struct.pack(self.getFormat(FI.derefSz), newRefTo)
@@ -532,7 +532,7 @@ class BinaryBuilder():
         self.instBin += sectionChunk[pos:]
         Fini_bytes += sectionChunk[pos:]
 
-        # logging.info("Fini(hex) = %s", " ".join(f"{b:02x}" for b in Fini_bytes))
+        logging.info("Fini(hex) = %s", " ".join(f"{b:02x}" for b in Fini_bytes))
         # self.memo.numFiniArrayPatch += patchCtr
 
     def patchEhframe(self, secName, sectionChunk):
@@ -608,7 +608,7 @@ class BinaryBuilder():
         while pos < len(sectionChunk):
             frameLen = self.UPK(FMT.INT, sectionChunk[pos:pos + LEN_SZ])
             entry = sectionChunk[pos:pos + frameLen + LEN_SZ]
-            # logging.info("entry(hex) = %s", " ".join(f"{b:02x}" for b in entry))
+            logging.info("entry(hex) = %s", " ".join(f"{b:02x}" for b in entry))
             if frameLen == 0:
                 break
 
@@ -622,7 +622,7 @@ class BinaryBuilder():
                 pc = ehframe.va + (pos + 8) + relLoc
                 range = self.UPK(FMT.INT, entry[12:12 + LEN_SZ])
 
-                if self.EI.isInReorderRange(pc):
+                if self.EI.isInShrinkRange(pc):
                     newPc = self.EI.getBBlByVA(pc).newVA
                     newRelLoc = newPc - ehframe.va - (pos + 8)
                     self.instBin += entry[:8]
@@ -747,7 +747,7 @@ class BinaryBuilder():
             targetFDE = evalTarget(tblTy, fdePtr, ehframeHdr.va, pos, SZ[tblVal])
             pos += 4
 
-            if self.EI.isInReorderRange(targetFunc):
+            if self.EI.isInShrinkRange(targetFunc):
                 newVA = self.EI.getBBlByVA(targetFunc).newVA
                 newFdePtrs.append((newVA, targetFDE))
                 patchCtr += 1
@@ -777,12 +777,12 @@ class BinaryBuilder():
 
         self.instBin += sectionChunk[pos:]
         ehframeHdr_bytes += sectionChunk[pos:]
-        # def log_hex16(tag, data, base_off=0):
-        #     for i in range(0, len(data), 16):
-        #         chunk = data[i:i+16]
-        #         logging.info("%s [0x%06x] %s", tag, base_off + i,
-        #                     " ".join(f"{b:02x}" for b in chunk))
-        # log_hex16("ehframeHdr_bytes", ehframeHdr_bytes)        
+        def log_hex16(tag, data, base_off=0):
+            for i in range(0, len(data), 16):
+                chunk = data[i:i+16]
+                logging.info("%s [0x%06x] %s", tag, base_off + i,
+                            " ".join(f"{b:02x}" for b in chunk))
+        log_hex16("ehframeHdr_bytes", ehframeHdr_bytes)        
         self.memo.numEhframeHdrPatch = patchCtr
 
     def patchDebugInfo(self, secName, sectionChunk):
@@ -957,10 +957,972 @@ class BinaryBuilder():
         self.instBin += sectionChunk[pos:]
         init_bytes += sectionChunk[pos:]
 
-        # logging.info("Init(hex) = %s", " ".join(f"{b:02x}" for b in init_bytes))
+        logging.info("Init(hex) = %s", " ".join(f"{b:02x}" for b in init_bytes))
 
+    def patchDynamicSection(self, sectionChunk, shift_va):
+        """
+        Patch .dynamic entries whose d_un value is a runtime VA.
+
+        The dynamic linker uses PT_DYNAMIC/.dynamic at runtime.
+        Section headers are not used by the loader.
+        """
+        DT_NULL       = 0
+        DT_PLTGOT     = 3
+        DT_STRTAB     = 5
+        DT_SYMTAB     = 6
+        DT_RELA       = 7
+        DT_INIT       = 12
+        DT_FINI       = 13
+        DT_JMPREL     = 23
+        DT_INIT_ARRAY = 25
+        DT_FINI_ARRAY = 26
+
+        DT_GNU_HASH   = 0x6ffffef5
+        DT_VERSYM     = 0x6ffffff0
+        DT_VERNEED    = 0x6ffffffe
+
+        VA_TAGS = {
+            DT_PLTGOT,
+            DT_STRTAB,
+            DT_SYMTAB,
+            DT_RELA,
+            DT_INIT,
+            DT_FINI,
+            DT_JMPREL,
+            DT_INIT_ARRAY,
+            DT_FINI_ARRAY,
+            DT_GNU_HASH,
+            DT_VERSYM,
+            DT_VERNEED,
+        }
+
+        if len(sectionChunk) % 16 != 0:
+            raise RuntimeError("[.dynamic] invalid section size: 0x%x" % len(sectionChunk))
+
+        out = bytearray()
+        patchCtr = 0
+
+        for off in range(0, len(sectionChunk), 16):
+            tag, val = struct.unpack_from("<QQ", sectionChunk, off)
+
+            new_val = val
+
+            if tag in VA_TAGS and val != 0:
+                shifted = shift_va(val)
+
+                if shifted is None:
+                    raise RuntimeError(
+                        "[.dynamic] tag=0x%x value=0x%x falls into deleted VA range"
+                        % (tag, val)
+                    )
+
+                new_val = shifted
+
+                if new_val != val:
+                    patchCtr += 1
+                    logging.info(
+                        "[.dynamic] tag=0x%x value 0x%x -> 0x%x",
+                        tag, val, new_val
+                    )
+
+            out += struct.pack("<QQ", tag, new_val)
+
+            # 不要在 DT_NULL 处 break，后面可能还有 padding entries。
+            if tag == DT_NULL:
+                pass
+
+        self.instBin += bytes(out)
+        logging.info("[.dynamic] patched %d entries", patchCtr)
+
+    def patchPltSection(self, secName, sectionChunk, shift_va):
+        """
+        Patch x86-64 PLT RIP-relative memory references:
+        ff 35 disp32    push qword ptr [rip + disp32]
+        ff 25 disp32    jmp  qword ptr [rip + disp32]
+
+        Both instruction address and target address may shift.
+        """
+        sec = self.EP.elf.get_section_by_name(secName)
+        if sec is None:
+            self.instBin += sectionChunk
+            return
+
+        sec_va = sec['sh_addr']
+        out = bytearray(sectionChunk)
+
+        i = 0
+        patchCtr = 0
+
+        while i + 6 <= len(out):
+            opcode0 = out[i]
+            opcode1 = out[i + 1]
+
+            if opcode0 == 0xff and opcode1 in (0x25, 0x35):
+                old_disp = struct.unpack_from("<i", out, i + 2)[0]
+
+                old_insn_va = sec_va + i
+                old_next_va = old_insn_va + 6
+                old_target_va = old_next_va + old_disp
+
+                new_next_va = shift_va(old_next_va)
+                new_target_va = shift_va(old_target_va)
+
+                if new_next_va is None:
+                    raise RuntimeError(
+                        "[%s] PLT instruction falls into deleted range: insn=0x%x"
+                        % (secName, old_insn_va)
+                    )
+
+                if new_target_va is None:
+                    raise RuntimeError(
+                        "[%s] PLT target falls into deleted range: insn=0x%x target=0x%x"
+                        % (secName, old_insn_va, old_target_va)
+                    )
+
+                new_disp = new_target_va - new_next_va
+
+                if not -(1 << 31) <= new_disp < (1 << 31):
+                    raise RuntimeError(
+                        "[%s] PLT new disp32 out of range: insn=0x%x target=0x%x disp=%d"
+                        % (secName, old_insn_va, new_target_va, new_disp)
+                    )
+
+                struct.pack_into("<i", out, i + 2, new_disp)
+
+                logging.info(
+                    "[%s] RIP target: insn=0x%x target 0x%x -> 0x%x disp 0x%x -> 0x%x",
+                    secName,
+                    old_insn_va,
+                    old_target_va,
+                    new_target_va,
+                    old_disp & 0xffffffff,
+                    new_disp & 0xffffffff
+                )
+
+                patchCtr += 1
+                i += 6
+                continue
+
+            i += 1
+
+        self.instBin += bytes(out)
+        logging.info("[%s] patched %d RIP-relative PLT refs", secName, patchCtr)    
+
+    def _is_mapped_va(self, va):
+        """
+        Check whether va belongs to any PT_LOAD memory range.
+        """
+        for ph in self.EP.elf.iter_segments():
+            if ph['p_type'] != 'PT_LOAD':
+                continue
+
+            start = ph['p_vaddr']
+            end = ph['p_vaddr'] + ph['p_memsz']
+
+            if start <= va < end:
+                return True
+
+        return False    
+
+
+    def patchPointerTableSection(self, secName, sectionChunk, shift_va):
+        """
+        Patch simple 8-byte pointer tables such as .got.plt initial entries.
+
+        Conservative policy:
+          - value == 0: keep
+          - value not inside PT_LOAD VA range: keep
+          - mapped VA: shift using shift_va
+        """
+        if len(sectionChunk) % 8 != 0:
+            self.instBin += sectionChunk
+            logging.warning("[%s] size is not multiple of 8; copied raw", secName)
+            return
+
+        out = bytearray(sectionChunk)
+        patchCtr = 0
+
+        for off in range(0, len(out), 8):
+            val = struct.unpack_from("<Q", out, off)[0]
+
+            if val == 0:
+                continue
+
+            if not self._is_mapped_va(val):
+                continue
+
+            new_val = shift_va(val)
+
+            if new_val is None:
+                raise RuntimeError(
+                    "[%s] pointer at +0x%x points into deleted range: 0x%x"
+                    % (secName, off, val)
+                )
+
+            if new_val != val:
+                struct.pack_into("<Q", out, off, new_val)
+                patchCtr += 1
+
+                logging.info(
+                    "[%s] ptr +0x%x: 0x%x -> 0x%x",
+                    secName, off, val, new_val
+                )
+
+        self.instBin += bytes(out)
+        logging.info("[%s] patched %d pointer entries", secName, patchCtr)
 
     def instrumentBin(self, origBin, emittedBin, isSymbolUpdate, ranges):
+        """
+        Rebuild the ELF binary in original file-offset order.
+
+        Layout policy:
+          - Keep SHT in its original file order.
+          - Patch SHT in-place-order when old_cursor reaches old e_shoff.
+          - Preserve contents after SHT, e.g., .rand.
+          - Do NOT append SHT to EOF.
+        """
+
+        ELF = self.EP.elf
+        elfInfo = ELF._parse_elf_header()
+
+        # ------------------------------------------------------------
+        # 0) Basic ELF checks
+        # ------------------------------------------------------------
+        if getattr(ELF, "elfclass", 64) != 64:
+            raise NotImplementedError("This instrumentBin() currently supports ELF64 only.")
+
+        if hasattr(ELF, "little_endian") and not ELF.little_endian:
+            raise NotImplementedError("This instrumentBin() currently supports little-endian ELF only.")
+
+        ehSz = elfInfo['e_ehsize']
+        phOff = elfInfo['e_phoff']
+        phnum = elfInfo['e_phnum']
+        phentsz = elfInfo['e_phentsize']
+        phSz = phnum * phentsz
+
+        shOff = elfInfo['e_shoff']
+        shnum = elfInfo['e_shnum']
+        shentsz = elfInfo['e_shentsize']
+        shSz = shnum * shentsz
+
+        if not self.updatedSections:
+            self.checkOrigLayout()
+
+        self.instBin = bytearray()
+
+        logging.info("==== instrumentBin: cursor-based ELF rebuild, SHT-order-preserving ====")
+        logging.info("ELF Header: [0x%x, 0x%x)", 0, ehSz)
+        logging.info(
+            "Program Header Table: [0x%x, 0x%x), phnum=%d, phentsz=%d",
+            phOff, phOff + phSz, phnum, phentsz
+        )
+        logging.info(
+            "Section Header Table(old): [0x%x, 0x%x), shnum=%d, shentsz=%d",
+            shOff, shOff + shSz, shnum, shentsz
+        )
+
+        # ------------------------------------------------------------
+        # 1) Range helpers
+        # ------------------------------------------------------------
+        def merge_ranges(rs):
+            """
+            Merge half-open intervals [s, e).
+            Touching intervals are merged:
+              [a, b), [b, c) -> [a, c)
+            """
+            if not rs:
+                return []
+
+            rs = sorted((int(s), int(e)) for s, e in rs if int(e) > int(s))
+            if not rs:
+                return []
+
+            merged = []
+            for s, e in rs:
+                if not merged:
+                    merged.append([s, e])
+                    continue
+
+                ps, pe = merged[-1]
+                if s <= pe:
+                    merged[-1][1] = max(pe, e)
+                else:
+                    merged.append([s, e])
+
+            return [(s, e) for s, e in merged]
+
+        def overlap_len(a0, a1, rs):
+            """
+            Return total overlap length between [a0, a1) and ranges rs.
+            Used for updating p_filesz / p_memsz / sh_size after shrink.
+            """
+            if not rs or a1 <= a0:
+                return 0
+
+            total = 0
+            for s, e in rs:
+                if e <= a0:
+                    continue
+                if s >= a1:
+                    break
+
+                total += max(0, min(a1, e) - max(a0, s))
+
+            return total
+
+        # ------------------------------------------------------------
+        # 2) Deleted ranges: VA ranges -> file-offset ranges
+        # ------------------------------------------------------------
+        # ranges 输入是 VA ranges。当前假设删除发生在 .text 内部。
+        ranges_va = merge_ranges(ranges) if ranges else []
+
+        del_file_ranges = []
+        if ranges_va:
+            text_sec = self.EP.elf.get_section_by_name(C.SEC_TEXT)
+            if text_sec is None:
+                raise RuntimeError("[shrink] .text section not found")
+
+            text_va = text_sec['sh_addr']
+            text_off = text_sec['sh_offset']
+            text_size = text_sec['sh_size']
+
+            for va_s, va_e in ranges_va:
+                if not (text_va <= va_s <= va_e <= text_va + text_size):
+                    raise RuntimeError(
+                        "[shrink] deleted VA range is outside .text: "
+                        "range=[0x%x,0x%x), .text=[0x%x,0x%x)"
+                        % (va_s, va_e, text_va, text_va + text_size)
+                    )
+
+                fs = text_off + (va_s - text_va)
+                fe = text_off + (va_e - text_va)
+
+                if fe < fs:
+                    raise RuntimeError(
+                        "[shrink] invalid mapped file range: "
+                        "VA [0x%x,0x%x) -> file [0x%x,0x%x)"
+                        % (va_s, va_e, fs, fe)
+                    )
+
+                del_file_ranges.append((fs, fe))
+
+            del_file_ranges = merge_ranges(del_file_ranges)
+
+        deleted_file_bytes = sum(e - s for s, e in del_file_ranges)
+
+        logging.info(
+            "Deleted VA ranges: %s",
+            ", ".join("[0x%x,0x%x)" % (s, e) for s, e in ranges_va) or "<none>"
+        )
+        logging.info(
+            "Deleted file ranges: %s",
+            ", ".join("[0x%x,0x%x)" % (s, e) for s, e in del_file_ranges) or "<none>"
+        )
+
+        # ------------------------------------------------------------
+        # 3) Address/file-offset shifting helpers
+        # ------------------------------------------------------------
+        # 复用 ShrinkCore / ReorderEngine 中已有的 removed-before 逻辑。
+        removed_before = self.RE._removed_bytes_before
+
+        def shift_addr_with_ranges(x, rs):
+            """
+            Shift an actual VA or actual file offset after deletion.
+            If x falls inside a deleted range, return None.
+            """
+            if not rs:
+                return x
+
+            rb = removed_before(x, rs)
+            if rb is None:
+                return None
+
+            return x - rb
+
+        def removed_before_boundary(x, rs):
+            """
+            Compute removed bytes before a boundary position.
+
+            x == deleted_range.start is a valid boundary;
+            x strictly inside a deleted range is invalid.
+            """
+            if not rs:
+                return 0
+
+            total = 0
+            for s, e in rs:
+                if x <= s:
+                    break
+
+                if s < x < e:
+                    return None
+
+                total += e - s
+
+            return total
+
+        def shift_boundary_with_ranges(x, rs):
+            rb = removed_before_boundary(x, rs)
+            if rb is None:
+                return None
+
+            return x - rb
+
+        # Runtime VA shift.
+        shift_va = lambda x: shift_addr_with_ranges(x, ranges_va)
+
+        # File offset shift. 注意：SHT 保持原顺序，因此这里不能减 old SHT size。
+        shift_file = lambda x: shift_addr_with_ranges(x, del_file_ranges)
+
+        # File boundary shift.
+        shift_file_boundary = lambda x: shift_boundary_with_ranges(x, del_file_ranges)
+
+        def expected_new_file_boundary(old_off):
+            return shift_file_boundary(old_off)
+
+        # ------------------------------------------------------------
+        # 4) SHT position policy: keep original order
+        # ------------------------------------------------------------
+        old_sht_start = shOff
+        old_sht_end = shOff + shSz
+
+        new_shoff = expected_new_file_boundary(shOff)
+        if new_shoff is None:
+            raise RuntimeError(
+                "[SHT] old e_shoff falls inside deleted file range: 0x%x" % shOff
+            )
+
+        logging.info(
+            "[SHT] keep original order: old=[0x%x,0x%x) new_shoff=0x%x",
+            old_sht_start, old_sht_end, new_shoff
+        )
+
+        # ------------------------------------------------------------
+        # 5) Raw emit helpers
+        # ------------------------------------------------------------
+        old_cursor = 0
+
+        def append_raw_compacted(old_start, old_end):
+            """
+            Copy original file bytes [old_start, old_end), excluding deleted file ranges.
+
+            This preserves:
+              - header/phdr gaps
+              - section padding/alignment
+              - contents after SHT, including .rand
+            """
+            if old_end <= old_start:
+                return
+
+            pos = old_start
+
+            for ds, de in del_file_ranges:
+                if de <= pos:
+                    continue
+                if ds >= old_end:
+                    break
+
+                if pos < ds:
+                    copy_end = min(ds, old_end)
+                    self.instBin += self.origBin[pos:copy_end]
+
+                pos = max(pos, min(de, old_end))
+
+            if pos < old_end:
+                self.instBin += self.origBin[pos:old_end]
+
+        def check_layout_boundary(old_off, label):
+            """
+            Assert len(instBin) matches the compacted position of old_off.
+            """
+            expected = expected_new_file_boundary(old_off)
+            actual = len(self.instBin)
+
+            if expected is None:
+                raise RuntimeError(
+                    "[layout] %s: old boundary 0x%x falls inside deleted range"
+                    % (label, old_off)
+                )
+
+            if actual != expected:
+                raise RuntimeError(
+                    "[layout drift] %s: old boundary=0x%x expected new=0x%x actual new=0x%x"
+                    % (label, old_off, expected, actual)
+                )
+
+        def emit_special_region(old_start, old_end, new_bytes, name):
+            """
+            Emit a special file region such as ELF Header or Program Header Table.
+            """
+            nonlocal old_cursor
+
+            if old_end <= old_start:
+                return
+
+            if old_start < old_cursor:
+                raise RuntimeError(
+                    "[layout] %s overlaps previously emitted bytes: "
+                    "region=[0x%x,0x%x), old_cursor=0x%x"
+                    % (name, old_start, old_end, old_cursor)
+                )
+
+            append_raw_compacted(old_cursor, old_start)
+            check_layout_boundary(old_start, "before " + name)
+
+            self.instBin += new_bytes
+            old_cursor = old_end
+
+            check_layout_boundary(old_cursor, "after " + name)
+
+            logging.info(
+                "[emit] %-24s old=[0x%x,0x%x) new_end=0x%x",
+                name, old_start, old_end, len(self.instBin)
+            )
+
+        # ------------------------------------------------------------
+        # 6) Build patched Section Header Table bytes, but emit later
+        # ------------------------------------------------------------
+        def build_patched_sht():
+            shdr_bytes = bytearray(self.origBin[shOff: shOff + shSz])
+
+            SHDR_FMT = "<IIQQQQIIQQ"
+            SHDR_SZ = struct.calcsize(SHDR_FMT)
+            if SHDR_SZ != shentsz:
+                raise RuntimeError(
+                    "Unexpected Elf64_Shdr size: fmt=%d e_shentsize=%d"
+                    % (SHDR_SZ, shentsz)
+                )
+
+            SHT_NOBITS = 8
+            SHF_ALLOC = 0x2
+
+            for i in range(shnum):
+                off = i * shentsz
+
+                (sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size,
+                 sh_link, sh_info, sh_addralign, sh_entsize) = struct.unpack_from(
+                    SHDR_FMT, shdr_bytes, off
+                )
+
+                old_sh_offset = sh_offset
+                old_sh_addr = sh_addr
+                old_sh_size = sh_size
+
+                # sh_offset:
+                # SHT 保持原顺序，所以只按真实删除区间左移。
+                # 不要减 old SHT size。
+                if sh_type != SHT_NOBITS and sh_offset != 0:
+                    new_off = shift_file(sh_offset)
+                    if new_off is None:
+                        raise RuntimeError(
+                            "[SHT] section #%d sh_offset falls into deleted file range: 0x%x"
+                            % (i, sh_offset)
+                        )
+
+                    new_size = sh_size - overlap_len(
+                        sh_offset, sh_offset + sh_size, del_file_ranges
+                    )
+                    if new_size < 0:
+                        raise RuntimeError(
+                            "[SHT] section #%d negative sh_size after shrink: old size=0x%x"
+                            % (i, sh_size)
+                        )
+
+                    sh_offset = new_off
+                    sh_size = new_size
+
+                # sh_addr:
+                # Only allocated sections need VA shifting.
+                if (sh_flags & SHF_ALLOC) and sh_addr != 0:
+                    new_addr = shift_va(sh_addr)
+                    if new_addr is None:
+                        raise RuntimeError(
+                            "[SHT] section #%d sh_addr falls into deleted VA range: 0x%x"
+                            % (i, sh_addr)
+                        )
+
+                    sh_addr = new_addr
+
+                struct.pack_into(
+                    SHDR_FMT, shdr_bytes, off,
+                    sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size,
+                    sh_link, sh_info, sh_addralign, sh_entsize
+                )
+
+                if old_sh_offset != sh_offset or old_sh_addr != sh_addr or old_sh_size != sh_size:
+                    logging.info(
+                        "[SHT %d] off 0x%x->0x%x addr 0x%x->0x%x size 0x%x->0x%x",
+                        i,
+                        old_sh_offset, sh_offset,
+                        old_sh_addr, sh_addr,
+                        old_sh_size, sh_size
+                    )
+
+            return bytes(shdr_bytes)
+
+        patched_sht_bytes = build_patched_sht()
+        sht_emitted = False
+
+        def emit_sht_if_needed(next_old_start):
+            """
+            Emit patched SHT exactly when the original layout reaches old e_shoff.
+
+            This preserves original file order:
+              ... content before SHT ... patched SHT ... content after SHT, e.g. .rand
+            """
+            nonlocal old_cursor, sht_emitted
+
+            if sht_emitted:
+                return
+
+            if next_old_start < old_sht_start:
+                return
+
+            if old_cursor < old_sht_start:
+                append_raw_compacted(old_cursor, old_sht_start)
+                old_cursor = old_sht_start
+
+            if old_cursor != old_sht_start:
+                raise RuntimeError(
+                    "[SHT] unexpected cursor before emitting SHT: cursor=0x%x shOff=0x%x"
+                    % (old_cursor, old_sht_start)
+                )
+
+            check_layout_boundary(old_sht_start, "before SHT")
+
+            self.instBin += patched_sht_bytes
+            old_cursor = old_sht_end
+            sht_emitted = True
+
+            check_layout_boundary(old_sht_end, "after SHT")
+
+            logging.info(
+                "[emit] %-24s old=[0x%x,0x%x) new=[0x%x,0x%x)",
+                "Section Header Table",
+                old_sht_start,
+                old_sht_end,
+                new_shoff,
+                new_shoff + shSz
+            )
+
+        # ------------------------------------------------------------
+        # 7) Build and emit patched ELF Header
+        # ------------------------------------------------------------
+        ehdr = bytearray(self.origBin[0:ehSz])
+
+        old_entry = elfInfo['e_entry']
+        if ranges_va and old_entry != 0:
+            new_entry = shift_va(old_entry)
+            if new_entry is None:
+                raise RuntimeError(
+                    "[shrink] e_entry falls into deleted VA range: 0x%x" % old_entry
+                )
+
+            # ELF64 e_entry offset = 0x18
+            ehdr[0x18:0x20] = struct.pack("<Q", new_entry)
+            logging.info("[ELF Header] e_entry: 0x%x -> 0x%x", old_entry, new_entry)
+
+        # ELF64 e_shoff offset = 0x28.
+        # SHT keeps original order; e_shoff is old shOff shifted by deleted bytes.
+        ehdr[0x28:0x30] = struct.pack("<Q", new_shoff)
+        logging.info("[ELF Header] e_shoff: 0x%x -> 0x%x", shOff, new_shoff)
+
+        emit_special_region(0, ehSz, bytes(ehdr), "ELF Header")
+
+        # ------------------------------------------------------------
+        # 8) Build and emit patched Program Header Table
+        # ------------------------------------------------------------
+        phdr_bytes = bytearray(self.origBin[phOff: phOff + phSz])
+
+        if phSz:
+            if phentsz != 56:
+                raise RuntimeError("Unexpected Elf64_Phdr size: %d" % phentsz)
+
+            for i in range(phnum):
+                ent_off = i * phentsz
+
+                p_type = struct.unpack_from("<I", phdr_bytes, ent_off + 0)[0]
+                p_flags = struct.unpack_from("<I", phdr_bytes, ent_off + 4)[0]
+
+                # Elf64_Phdr:
+                # p_type(4), p_flags(4),
+                # p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align
+                p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from(
+                    "<QQQQQQ", phdr_bytes, ent_off + 8
+                )
+
+                old_file_range = (p_offset, p_offset + p_filesz)
+                old_va_range = (p_vaddr, p_vaddr + p_memsz)
+
+                new_p_offset = p_offset
+                if p_offset != 0 or p_filesz != 0:
+                    shifted = shift_file(p_offset)
+                    if shifted is None:
+                        raise RuntimeError(
+                            "[shrink] PHDR[%d] p_offset falls into deleted file range: 0x%x"
+                            % (i, p_offset)
+                        )
+
+                    new_p_offset = shifted
+
+                new_p_filesz = p_filesz - overlap_len(
+                    old_file_range[0], old_file_range[1], del_file_ranges
+                )
+
+                new_p_vaddr = p_vaddr
+                new_p_paddr = p_paddr
+
+                if p_vaddr != 0 or p_memsz != 0:
+                    shifted = shift_va(p_vaddr)
+                    if shifted is None:
+                        raise RuntimeError(
+                            "[shrink] PHDR[%d] p_vaddr falls into deleted VA range: 0x%x"
+                            % (i, p_vaddr)
+                        )
+
+                    removed_va = p_vaddr - shifted
+                    new_p_vaddr = shifted
+
+                    if p_paddr != 0:
+                        new_p_paddr = p_paddr - removed_va
+
+                new_p_memsz = p_memsz - overlap_len(
+                    old_va_range[0], old_va_range[1], ranges_va
+                )
+
+                if new_p_filesz < 0 or new_p_memsz < 0:
+                    raise RuntimeError(
+                        "[shrink] PHDR[%d] negative size after shrink: filesz=%d memsz=%d"
+                        % (i, new_p_filesz, new_p_memsz)
+                    )
+
+                struct.pack_into(
+                    "<QQQQQQ", phdr_bytes, ent_off + 8,
+                    new_p_offset,
+                    new_p_vaddr,
+                    new_p_paddr,
+                    new_p_filesz,
+                    new_p_memsz,
+                    p_align
+                )
+
+                logging.info(
+                    "[PHDR %d] type=0x%x flags=0x%x "
+                    "off 0x%x->0x%x filesz 0x%x->0x%x "
+                    "vaddr 0x%x->0x%x memsz 0x%x->0x%x",
+                    i, p_type, p_flags,
+                    p_offset, new_p_offset, p_filesz, new_p_filesz,
+                    p_vaddr, new_p_vaddr, p_memsz, new_p_memsz
+                )
+
+            emit_special_region(phOff, phOff + phSz, bytes(phdr_bytes), "Program Header Table")
+
+        # ------------------------------------------------------------
+        # 9) Section body emit
+        # ------------------------------------------------------------
+        patchable_sections = {
+            C.SEC_TEXT,
+            C.SEC_RODATA,
+            C.SEC_DATA,
+            C.SEC_DATA_REL,
+            C.SEC_DYNSYM,
+            C.SEC_SYMTAB,
+            C.SEC_INIT_ARR,
+            C.SEC_FINI_ARR,
+            C.SEC_EH_FRAME,
+            C.SEC_EH_FR_HDR,
+            C.SEC_DEBUG_INFO,
+            C.SEC_REL_DYN,
+            C.SEC_REL_PLT,
+            C.SEC_INIT,
+            C.SEC_PLT,
+            C.SEC_DYNAMIC,
+            ".got",
+            ".got.plt",
+            ".plt.got",
+            ".plt.sec",
+        }
+
+        def patch_section_body(layoutName, sectionChunk, section_start, section_end):
+            """
+            Dispatch one actual section body.
+
+            sectionChunk must be exactly:
+              [sh_offset, sh_offset + sh_size)
+            It must not include trailing padding/alignment.
+            """
+            if layoutName == C.SEC_REL_DYN or layoutName == C.SEC_REL_PLT:
+                self.patchRelocationSection(layoutName, sectionChunk, shift_va)
+
+            elif layoutName == C.SEC_TEXT:
+                self.patchCodeSection(sectionChunk)
+
+            elif layoutName == C.SEC_PLT or layoutName in(".plt", "plt.got", ".plt.sec"):
+                self.patchPltSection(layoutName, sectionChunk, shift_va)
+
+            elif layoutName == C.SEC_DYNAMIC:
+                self.patchDynamicSection(sectionChunk, shift_va)
+
+            elif layoutName in (".got", ".got.plt"):
+                self.patchPointerTableSection(layoutName, sectionChunk, shift_va)
+
+            elif layoutName == C.SEC_RODATA:
+                self.patchDataSection(sectionChunk, self.fixupsRodata)
+
+            elif layoutName == C.SEC_DATA:
+                self.patchDataSection(sectionChunk, self.fixupsData)
+
+            elif layoutName == C.SEC_DATA_REL:
+                self.patchDataSection(sectionChunk, self.fixupsDataRel)
+
+            elif layoutName == C.SEC_DYNSYM:
+                self.patchSymbolTable(layoutName, sectionChunk)
+
+            elif layoutName == C.SEC_SYMTAB and isSymbolUpdate:
+                self.patchSymbolTable(layoutName, sectionChunk)
+
+            elif layoutName == C.SEC_INIT_ARR:
+                self.patchInitArray(layoutName, sectionChunk, self.fixupsInitArray)
+
+            elif layoutName == C.SEC_FINI_ARR:
+                self.patchFiniArray(layoutName, sectionChunk, self.fixupsFiniArray)
+
+            elif layoutName == C.SEC_EH_FRAME:
+                self.patchEhframe(layoutName, sectionChunk)
+
+            elif layoutName == C.SEC_DEBUG_INFO:
+                self.patchDebugInfo(layoutName, sectionChunk)
+
+            elif layoutName == C.SEC_EH_FR_HDR:
+                self.patchEhframeHdr(layoutName, sectionChunk)
+
+            elif layoutName == C.SEC_INIT:
+                self.patchInitSection(sectionChunk, self.fixupsInit)
+
+            else:
+                append_raw_compacted(section_start, section_end)
+
+        sections = sorted(self.updatedSections, key=lambda s: s.sectionStart)
+
+        for sec in sections:
+            layoutName = sec.name
+            section_start = sec.sectionStart
+            section_end = sec.sectionEnd
+
+            if section_end <= section_start:
+                continue
+
+            # Section body must not overlap SHT itself.
+            # But sections after SHT, such as .rand, are valid and must be preserved.
+            if not (section_end <= old_sht_start or section_start >= old_sht_end):
+                raise RuntimeError(
+                    "[layout] section %s overlaps SHT: "
+                    "section=[0x%x,0x%x), SHT=[0x%x,0x%x)"
+                    % (layoutName, section_start, section_end, old_sht_start, old_sht_end)
+                )
+
+            # If the next section is after SHT, emit patched SHT first.
+            emit_sht_if_needed(section_start)
+
+            # This section may already have been emitted as raw gap,
+            # e.g., a non-patchable section between ELF Header and PHDR.
+            if section_end <= old_cursor:
+                if layoutName in patchable_sections:
+                    raise RuntimeError(
+                        "[layout] patchable section %s was already emitted as raw gap. "
+                        "section=[0x%x,0x%x), old_cursor=0x%x"
+                        % (layoutName, section_start, section_end, old_cursor)
+                    )
+
+                logging.info(
+                    "[section] skip already-emitted raw section %-20s old=[0x%x,0x%x), cursor=0x%x",
+                    layoutName, section_start, section_end, old_cursor
+                )
+                continue
+
+            if section_start < old_cursor < section_end:
+                raise RuntimeError(
+                    "[layout] section %s partially overlaps emitted region: "
+                    "section=[0x%x,0x%x), old_cursor=0x%x"
+                    % (layoutName, section_start, section_end, old_cursor)
+                )
+
+            append_raw_compacted(old_cursor, section_start)
+            check_layout_boundary(section_start, "before section " + layoutName)
+
+            sectionChunk = self.origBin[section_start:section_end]
+            before_len = len(self.instBin)
+
+            if layoutName in patchable_sections:
+                logging.info(
+                    "[section] patch %-20s old=[0x%x,0x%x) size=0x%x",
+                    layoutName, section_start, section_end, section_end - section_start
+                )
+                patch_section_body(layoutName, sectionChunk, section_start, section_end)
+            else:
+                logging.info(
+                    "[section] copy  %-20s old=[0x%x,0x%x) size=0x%x",
+                    layoutName, section_start, section_end, section_end - section_start
+                )
+                append_raw_compacted(section_start, section_end)
+
+            old_cursor = section_end
+
+            emitted_len = len(self.instBin) - before_len
+            expected_len = (section_end - section_start) - overlap_len(
+                section_start, section_end, del_file_ranges
+            )
+
+            if emitted_len != expected_len:
+                raise RuntimeError(
+                    "[section size mismatch] %s: old=[0x%x,0x%x) "
+                    "expected emitted=0x%x actual emitted=0x%x"
+                    % (layoutName, section_start, section_end, expected_len, emitted_len)
+                )
+
+            check_layout_boundary(old_cursor, "after section " + layoutName)
+
+        # ------------------------------------------------------------
+        # 10) Finish remaining old file content in original order
+        # ------------------------------------------------------------
+        # If no section forced us to cross SHT, emit SHT now at its original order position.
+        emit_sht_if_needed(len(self.origBin))
+
+        # Continue copying content after SHT, including .rand / overlay / trailing bytes.
+        if old_cursor < len(self.origBin):
+            append_raw_compacted(old_cursor, len(self.origBin))
+            old_cursor = len(self.origBin)
+
+        check_layout_boundary(old_cursor, "after full file content")
+
+        expected_final_size = len(self.origBin) - deleted_file_bytes
+        actual_final_size = len(self.instBin)
+
+        logging.info(
+            "[final] old size=0x%x new size=0x%x deleted=0x%x expected=0x%x",
+            len(self.origBin),
+            actual_final_size,
+            deleted_file_bytes,
+            expected_final_size
+        )
+
+        if actual_final_size != expected_final_size:
+            raise RuntimeError(
+                "[final size mismatch] old=0x%x new=0x%x expected=0x%x deleted=0x%x"
+                % (
+                    len(self.origBin),
+                    actual_final_size,
+                    expected_final_size,
+                    deleted_file_bytes
+                )
+            )
+
+        # ------------------------------------------------------------
+        # 11) Emit output file
+        # ------------------------------------------------------------
+        self.writeBin(origBin, emittedBin)
+
+    def instrumentBin1(self, origBin, emittedBin, isSymbolUpdate, ranges):
         """
         The addr of main is stored in rdi register. Should be received from linker
         This might vary depending on libc version and system architecture. For example,
@@ -1079,8 +2041,8 @@ class BinaryBuilder():
 
 
 
-        # logging.info("==== ELF HEADER HEX DUMP (patched) ====")
-        # dump_hex(ehdr)
+        logging.info("==== ELF HEADER HEX DUMP (patched) ====")
+        dump_hex(ehdr)
 
         # ------------------------------------------------------------
         # 2) Program Header Table：拷贝完整 phdr -> patch -> 写入
@@ -1105,7 +2067,7 @@ class BinaryBuilder():
             # B) p_filesz：segment 覆盖删除区间则缩小
             new_p_filesz = p_filesz - overlap_len(p_offset, p_offset + p_filesz, del_file_ranges)
 
-            # C) p_vaddr / p_paddr：按 VA 删除导致的左移（与你 patch e_entry 的语义一致）
+            # C) p_vaddr / p_paddr：按 VA 删除导致的左移
             rb_va = removed_before(p_vaddr, ranges_va) if ranges_va else 0
             if rb_va is None:
                 raise RuntimeError("[shrink] PHDR p_vaddr falls into deleted VA range")
@@ -1124,25 +2086,25 @@ class BinaryBuilder():
 
         # 写入 patched PHDR
         self.instBin += bytes(phdr_bytes)
-        # logging.info("len(instBin) = 0x%x (%d)", len(self.instBin), len(self.instBin))
+        logging.info("len(instBin) = 0x%x (%d)", len(self.instBin), len(self.instBin))
 
         def dump_hex_at_fileoff(buf, file_base_off, width=16, prefix=""):
             """
             buf: bytes/bytearray
-            file_base_off: 这段 buf 在文件中的起始偏移（用来对齐 IDA 左侧 offset）
+            file_base_off: 这段 buf 在文件中的起始偏移（用来对齐 IDA 左侧 offset)
             """
             for i in range(0, len(buf), width):
                 chunk = buf[i:i+width]
                 hexs = " ".join(f"{b:02x}" for b in chunk)
                 logging.info("%s[0x%08x] %s", prefix, file_base_off + i, hexs)
 
-        # logging.info("==== PROGRAM HEADER TABLE (patched) ====")
-        # logging.info("PHDR file range: [0x%08x, 0x%08x) entsz=%d phnum=%d",
-        #             phOff, phOff + phSz, entsz, phnum)
+        logging.info("==== PROGRAM HEADER TABLE (patched) ====")
+        logging.info("PHDR file range: [0x%08x, 0x%08x) entsz=%d phnum=%d",
+                    phOff, phOff + phSz, entsz, phnum)
         
         def shift_by_ranges(x, rs):
             """
-            将坐标 x 按删除区间 rs 做 '填洞左移'：
+            将坐标 x 按删除区间 rs 做 '填洞左移':
             - 若 x 落入删除区间 -> 返回 None
             - 否则返回 x - removed_before(x)
             """
@@ -1162,18 +2124,18 @@ class BinaryBuilder():
             ent = phdr_bytes[i*entsz:(i+1)*entsz]
 
             # 打印这一条 entry 的原始字节（完全对齐 IDA）
-            # logging.info("---- PH[%d] bytes (file [0x%08x,0x%08x)) ----",
-            #             i, ent_file_off, ent_file_off + entsz)
-            # dump_hex_at_fileoff(ent, ent_file_off, width=16, prefix="  ")
+            logging.info("---- PH[%d] bytes (file [0x%08x,0x%08x)) ----",
+                        i, ent_file_off, ent_file_off + entsz)
+            dump_hex_at_fileoff(ent, ent_file_off, width=16, prefix="  ")
 
             # 同时把关键字段打印出来（你可以直接在 IDA 里定位）
             p_type  = struct.unpack_from("<I", ent, 0)[0]
             p_flags = struct.unpack_from("<I", ent, 4)[0]
             p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from("<QQQQQQ", ent, 8)
 
-            # logging.info(
-            #     "  PH[%d] parsed: type=0x%x flags=0x%x off=0x%x vaddr=0x%x paddr=0x%x filesz=0x%x memsz=0x%x align=0x%x",
-            #     i, p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align)
+            logging.info(
+                "  PH[%d] parsed: type=0x%x flags=0x%x off=0x%x vaddr=0x%x paddr=0x%x filesz=0x%x memsz=0x%x align=0x%x",
+                i, p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align)
 
         # ------------------------------------------------------------
         # 3) Instrument the sections in order
@@ -1263,13 +2225,18 @@ class BinaryBuilder():
               (shOff, shOff + shSz, shSz, shOff + shSz))
 
         # (3) Build SHT at the end (delete 模式下必须更新 e_shoff)
-        new_shoff = len(self.instBin)
+        # new_shoff = len(self.instBin)
 
         # # 直接 patch 已经写入 instBin 的 ELF header: e_shoff (ELF64 offset 0x28, 8 bytes)
         # # 如果你是 ELF32，这个偏移不同（ELF32: 0x20, 4 bytes），你先确认你的 binary 是 64 位
-        self.instBin = bytearray(self.instBin)  # 确保可写
-        self.instBin[0x28:0x30] = struct.pack("<Q", new_shoff)
+        # self.instBin = bytearray(self.instBin)  # 确保可写
+        # self.instBin[0x28:0x30] = struct.pack("<Q", new_shoff)
+        # 新的 SHT 放在当前 instBin 末尾
+        new_shoff = len(self.instBin)
 
+        # 回填 ELF header 的 e_shoff = new_shoff（ELF64: 0x28..0x30）
+        self.instBin = bytearray(self.instBin)
+        self.instBin[0x28:0x30] = struct.pack("<Q", new_shoff)
         # # 然后把 SHT bytes 追加到末尾
         # self.instBin += self.origBin[shOff:shOff + shSz]
         # --- build patched SHT and append at EOF ---
@@ -1281,9 +2248,6 @@ class BinaryBuilder():
         SHDR_FMT = "<IIQQQQIIQQ"
         SHDR_SZ  = struct.calcsize(SHDR_FMT)
         assert SHDR_SZ == shentsz, (SHDR_SZ, shentsz)
-
-        # 新的 SHT 放在当前 instBin 末尾
-        new_shoff = len(self.instBin)
 
         for i in range(shnum):
             off = i * shentsz
@@ -1318,9 +2282,7 @@ class BinaryBuilder():
         # append patched sht
         self.instBin += shdr_bytes
 
-        # 回填 ELF header 的 e_shoff = new_shoff（ELF64: 0x28..0x30）
-        self.instBin = bytearray(self.instBin)
-        self.instBin[0x28:0x30] = struct.pack("<Q", new_shoff)
+
 
 
         # (4) Emit the instrumented binary into the file
@@ -1374,6 +2336,6 @@ class BinaryBuilder():
         # finalBin = open(newBin, 'rb').read()
         # self.memo.origBinHash = hashlib.md5(self.origBin).hexdigest()
         # self.memo.instBinHash = hashlib.md5(finalBin).hexdigest()
-        # self.memo.shuffledSz = self.EI.reorderedObjSize
+        # self.memo.shuffledSz = self.EI.shrinkedObjSize
         # self.memo.metadataSz = metaSz
         # self.memo.finalBinSz = len(finalBin)
