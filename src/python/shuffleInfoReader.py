@@ -1,72 +1,163 @@
-import os, sys
 import logging
 import gzip
+
 import shuffleInfo_pb2
 import constants as C
 import elfParser
-import reader # 测试
+import reader  # 测试
+
+
+# ----------------------------
+# Helpers (behavior-preserving)
+# ----------------------------
+
+def _dump_fixups(F, section, fixups_bag):
+    """
+    把 protobuf 里的 FixupTuple 序列展平成 tuple 列表。
+
+    注意：section 参数在原始代码里没用，但为保持兼容性保留。
+    """
+    if len(F) > 0:
+        for i in range(len(F)):
+            fixup_entry = (
+                F[i].offset,
+                F[i].type,
+                F[i].base_bbl_sym,
+                F[i].base_section,
+                F[i].target_bbl_sym,
+                F[i].target_section,
+                F[i].section,
+                F[i].add,
+                F[i].step,
+            )
+            fixups_bag.append(fixup_entry)
+
+
+def _get_dataset_column(rows, kind):
+    """
+    原逻辑：__getDataSet(fixups, kind)
+    """
+    if len(rows) > 0:
+        cols = list(zip(*rows))
+        return list(cols[kind]) if cols else []
+    return []
+
+
+def _collect_dataset(dataset, DS_FIXUP, rows):
+    """
+    原逻辑：_collectDataSet(DS_FIXUP, fixups)
+    """
+    for i, DS in enumerate(DS_FIXUP):
+        dataset[DS] = _get_dataset_column(rows, i)
+
+
+# def _compute_bb_fixup_cnt(obj_rand_offset, bbl_sz, fixups_text):
+#     """
+#     原逻辑完全等价（线性 bb_bounds + 线性查找）。
+#     返回 FixupCnts list。
+#     """
+#     text_start = obj_rand_offset
+#     text_end = text_start + sum(bbl_sz)
+
+#     bb_bounds = []
+#     cur = text_start
+#     for sz in bbl_sz:
+#         bb_bounds.append((cur, cur + sz))
+#         cur += sz
+
+#     FixupCnts = [0] * len(bbl_sz)
+
+#     for (off, _, _, _, _, _, _, _, _) in fixups_text:
+#         if off < text_start or off >= text_end:
+#             continue
+
+#         for bb_idx, (bb_s, bb_e) in enumerate(bb_bounds):
+#             if bb_s <= off < bb_e:
+#                 FixupCnts[bb_idx] += 1
+#                 break
+
+#     return FixupCnts
+
+def _compute_bb_fixup_cnt(obj_rand_offset, bbl_sz, fixups_text):
+    from bisect import bisect_right
+
+    if not bbl_sz:
+        return []
+
+    text_start = obj_rand_offset
+    text_end = text_start + sum(bbl_sz)
+
+    intervals = []
+    cur = text_start
+
+    for bb_idx, sz in enumerate(bbl_sz):
+        bb_s = cur
+        bb_e = cur + sz
+
+        if sz > 0:
+            intervals.append((bb_s, bb_e, bb_idx))
+
+        cur = bb_e
+
+    FixupCnts = [0] * len(bbl_sz)
+
+    if not intervals:
+        return FixupCnts
+
+    starts = [x[0] for x in intervals]
+
+    for (off, _, _, _, _, _, _, _, _) in fixups_text:
+        if off < text_start or off >= text_end:
+            continue
+
+        interval_idx = bisect_right(starts, off) - 1
+
+        if interval_idx < 0:
+            continue
+
+        bb_s, bb_e, bb_idx = intervals[interval_idx]
+
+        if bb_s <= off < bb_e:
+            FixupCnts[bb_idx] += 1
+
+    return FixupCnts
+
+
+# ----------------------------
+# Public API (keep signatures)
+# ----------------------------
 
 def deserializeInfo(ri):
     """
     Deserialize the metadata from compiler/linker into a shrink-friendly structure.
-    
+
     :param ri: ReorderInfo protobuf object
     :return: dataset dict with sections, chunks, and fixups
     """
-    def dumpFixups(F, section, fixupsBag):
-        """
-        :param F: Fixups from ReorderInfo binary
-        :param section: Could be either .text, .rodata or .data
-        :param fixupsBag: list() of all fixupInfo attributes
-        :return:
-        """
-        if len(F) > 0:
-            '''
-            
-            '''
-            for i in range(len(F)):
-                fixupEntry = (F[i].offset, F[i].type, F[i].base_bbl_sym, F[i].base_section, F[i].target_bbl_sym, F[i].target_section,
-                              F[i].section, F[i].add, F[i].step)
-                fixupsBag.append(fixupEntry)
-
     dataset = dict()
     obj = ri.bin
-    bblLayout = ri.layout 
+    bblLayout = ri.layout
     fixups = ri.fixup
     dataLayout = ri.datalayout
 
     obj_sz, fn_sz, bbl_sz = [], [], []
-    objLayout, funLayout = [], [] 
+    objLayout, funLayout = [], []
     canFallThroughs = []
 
     fsz, osz = 0, 0
     bid, fid, oid = 0, 0, 0
-    bb_ctr, fn_ctr = 0, 0 
+    bb_ctr, fn_ctr = 0, 0
 
     # Expand the BBL layout to binary, object, function and basic blocks
-    # It feeds the EssentialInfo to construct a single hierarchical tree structure
-    # Entries of each layer constitute a doubly linked list structure
     for idx in range(len(bblLayout)):
-        '''
-            message LayoutInfo {
-            optional uint32 bb_size = 1;          // UPDATE AT LINKTIME WITH OBJ ALIGNMENTs
-                                                // All alignments between fn/bbl are included here
-            optional uint32 type = 2;             // Represents the end of [BBL 0|FUN 1|OBJ 2] 
-            optional bool   bb_fallthrough = 3;
-            optional uint32 section = 4;     // section identifier for c++ mutiple sections
-            optional uint32 src_type = 5;             // [generalSource(=0) | hasInlineAssembly(=1) | standaloneAssembly(=2)]
-            optional string info = 6;
-        }
-        '''
         sz = bblLayout[idx].bb_size
         type = bblLayout[idx].type
-        
         canFallThrough = bblLayout[idx].bb_fallthrough
 
-        bbl_sz.append(sz) # basic block size record
+        bbl_sz.append(sz)
 
-        fsz += sz # function size record
-        osz += sz # obj size record
+        fsz += sz
+        osz += sz
 
         bb_ctr += 1
         bid += 1
@@ -88,8 +179,9 @@ def deserializeInfo(ri):
             oid += 1
             osz, fn_ctr = 0, 0
 
+    # 原始代码的“无 type==1 时的调整逻辑”保持不变
     if len([bblLayout[x].type for x in range(len(bblLayout)) if bblLayout[x].type == 1]) == 0:
-        assert(len(objLayout) == len(obj_sz))
+        assert (len(objLayout) == len(obj_sz))
         idxes = list()
         for i in range(len(objLayout)):
             if objLayout[i] > 1:
@@ -103,22 +195,19 @@ def deserializeInfo(ri):
             adjustedLayout.append(objLayout[j])
             adjustedSz.append(sum(obj_sz[start:j]))
             adjustedSz.append(obj_sz[j])
-            start =  j + 1
-        
+            start = j + 1
+
         adjustedLayout.append(sum(objLayout[start:]))
         adjustedSz.append(sum(obj_sz[start:]))
         objLayout, obj_sz = adjustedLayout, adjustedSz
 
-    '''
-    message BinaryInfo {
-      optional uint64 rand_obj_offset = 1;  // PLACEHOLDER FOR LINKER
-    }
-    '''
+    # bin_info
     dataset['bin_info'] = {}
-    dataset['bin_info']['shrinkObjStartFromText'] = obj.rand_obj_offset #实际上这里代表的是编译的源码的汇编代码的起始偏移，对应text段
-    dataset['bin_info']['reorderedObjSize'] = obj_sz[0]
+    dataset['bin_info']['shrinkObjStartFromText'] = obj.rand_obj_offset
+    # dataset['bin_info']['shrinkedObjSize'] = obj_sz[0]
+    dataset['bin_info']['shrinkedObjSize'] = sum(obj_sz) # wjw-mod-6.18
 
-    # The info for Objects and Functions is derived from LayoutInfo
+    # layout info
     dataset['obj_size'] = obj_sz
     dataset['obj_func_cnt'] = objLayout
     dataset['func_size'] = fn_sz
@@ -135,155 +224,78 @@ def deserializeInfo(ri):
     logging.info('\tNumber of Functions   : %d' % len(fn_sz))
     logging.info('\tNumber of Basic Blocks: %d' % len(bbl_sz))
 
-    '''
-    message FixupInfo {
-        message FixupTuple {
-        optional uint64 offset = 1;         
-        optional uint32 type = 2; //0-1base&2-3target->(Out|PC|VALUE|INDEX) 4->isRela 5->is_new_section 6->isJump 7->isRAND 8->isRELOC [16:31]->reloc_type
-                                    //0->is_new_section 1->isJump 2->isRAND 3->isRELOC [8:23]->reloc_type
-        optional uint64 base_bbl_sym = 3;
-        optional uint32 base_section = 4;
-        optional uint64 target_bbl_sym = 5;
-        optional uint32 target_section = 6;
-        optional uint32 section = 7;
-            optional int64  add = 8;
-        optional uint32 step = 9;
-        optional string info = 10;
-        }
-        repeated FixupTuple text = 1;
-        repeated FixupTuple rodata = 2;
-        repeated FixupTuple data = 3;
-        repeated FixupTuple datarel = 4;
-        repeated FixupTuple initarray = 5;
-        repeated FixupTuple got = 6;
-        repeated FixupTuple init = 7;
-        repeated FixupTuple fini = 8;
-        repeated FixupTuple plt = 9;
-    }
-    '''    
-
-    # Fixups in .text has to point its parent BBL, which consist of leaves in the tree
+    # fixups collect
     fixupsText, fixupsRodata, fixupsData, fixupsDataRel, fixupsInitArray, fixupsFiniArray = [], [], [], [], [], []
-    fixupsGot, fixupsInit, fixupsFini, fixupsPlt = [], [], [], []   
+    fixupsGot, fixupsInit, fixupsFini, fixupsPlt = [], [], [], []
 
     for fi in range(len(fixups)):
-        dumpFixups(fixups[fi].text, C.SEC_TEXT, fixupsText)
-        dumpFixups(fixups[fi].rodata, C.SEC_RODATA, fixupsRodata)
-        dumpFixups(fixups[fi].data, C.SEC_DATA, fixupsData)
-        dumpFixups(fixups[fi].datarel, C.SEC_DATA_REL, fixupsDataRel)
-        dumpFixups(fixups[fi].initarray, C.SEC_INIT_ARR, fixupsInitArray) 
-        dumpFixups(fixups[fi].finiarray, C.SEC_FINI_ARR, fixupsFiniArray) 
-        dumpFixups(fixups[fi].got, C.SEC_GOT, fixupsGot)
-        dumpFixups(fixups[fi].init, C.SEC_INIT, fixupsInit)
-        dumpFixups(fixups[fi].fini, C.SEC_FINI, fixupsFini)
-        dumpFixups(fixups[fi].plt, C.SEC_PLT, fixupsPlt) 
+        _dump_fixups(fixups[fi].text, C.SEC_TEXT, fixupsText)
+        _dump_fixups(fixups[fi].rodata, C.SEC_RODATA, fixupsRodata)
+        _dump_fixups(fixups[fi].data, C.SEC_DATA, fixupsData)
+        _dump_fixups(fixups[fi].datarel, C.SEC_DATA_REL, fixupsDataRel)
+        _dump_fixups(fixups[fi].initarray, C.SEC_INIT_ARR, fixupsInitArray)
+        _dump_fixups(fixups[fi].finiarray, C.SEC_FINI_ARR, fixupsFiniArray)
+        _dump_fixups(fixups[fi].got, C.SEC_GOT, fixupsGot)
+        _dump_fixups(fixups[fi].init, C.SEC_INIT, fixupsInit)
+        _dump_fixups(fixups[fi].fini, C.SEC_FINI, fixupsFini)
+        _dump_fixups(fixups[fi].plt, C.SEC_PLT, fixupsPlt)
 
-    def __getDataSet(fixups, kind):
-        if len(fixups) > 0:
-            # return list(zip(*fixups)[kind])
-            cols = list(zip(*fixups))
-            return list(cols[kind]) if cols else []
-        else:
-            return []
-        
-    def _collectDataSet(DS_FIXUP, fixups):
-        for i, DS in enumerate(DS_FIXUP):
-            dataset[DS] = __getDataSet(fixups, i)
+    _collect_dataset(dataset, C.DS_FIXUP_TEXT, fixupsText)
+    _collect_dataset(dataset, C.DS_FIXUP_RODATA, fixupsRodata)
+    _collect_dataset(dataset, C.DS_FIXUP_DATA, fixupsData)
+    _collect_dataset(dataset, C.DS_FIXUP_DATAREL, fixupsDataRel)
+    _collect_dataset(dataset, C.DS_FIXUP_INIT_ARR, fixupsInitArray)
+    _collect_dataset(dataset, C.DS_FIXUP_FINI_ARR, fixupsFiniArray)
+    _collect_dataset(dataset, C.DS_FIXUP_GOT, fixupsGot)
+    _collect_dataset(dataset, C.DS_FIXUP_INIT, fixupsInit)
+    _collect_dataset(dataset, C.DS_FIXUP_FINI, fixupsFini)
+    _collect_dataset(dataset, C.DS_FIXUP_PLT, fixupsPlt)
 
-    _collectDataSet(C.DS_FIXUP_TEXT, fixupsText)
-    _collectDataSet(C.DS_FIXUP_RODATA, fixupsRodata)
-    _collectDataSet(C.DS_FIXUP_DATA, fixupsData)
-    _collectDataSet(C.DS_FIXUP_DATAREL, fixupsDataRel)
-    _collectDataSet(C.DS_FIXUP_INIT_ARR, fixupsInitArray)
-    _collectDataSet(C.DS_FIXUP_FINI_ARR, fixupsFiniArray)
-    _collectDataSet(C.DS_FIXUP_GOT , fixupsGot)
-    _collectDataSet(C.DS_FIXUP_INIT, fixupsInit)
-    _collectDataSet(C.DS_FIXUP_FINI, fixupsFini)
-    _collectDataSet(C.DS_FIXUP_PLT, fixupsPlt)
+    # bb_fixup_cnt（保持原始算法：线性范围 + 线性查找）
+    dataset['bb_fixup_cnt'] = _compute_bb_fixup_cnt(
+        obj_rand_offset=obj.rand_obj_offset,
+        bbl_sz=bbl_sz,
+        fixups_text=fixupsText,
+    )
 
-    text_start = obj.rand_obj_offset
-    text_end = text_start + sum(bbl_sz)
-
-    # 构造每个 BBL 在 .text section 内的 offset 区间
-    bb_bounds = []   # [(start, end), ...]
-    cur = text_start
-    for sz in bbl_sz:
-        bb_bounds.append((cur, cur + sz))
-        cur += sz
-
-    # 初始化 bb_fixup_cnt
-    FixupCnts = [0] * len(bbl_sz)
-
-    # 只用 .text 的 fixup（其它 section 本来就不属于 BBL）
-    for (off, _, _, _, _, _, _, _, _) in fixupsText:
-        # off 是 fixup 在 .text section 内的 offset
-        if off < text_start or off >= text_end:
-            # 不属于 compiler-emitted BBL 管理区（如 _start / .plt / .init）
-            continue
-
-        # 线性查找即可（BBL 数量通常不大）
-        for bb_idx, (bb_s, bb_e) in enumerate(bb_bounds):
-            if bb_s <= off < bb_e:
-                FixupCnts[bb_idx] += 1
-                break
-
-    dataset['bb_fixup_cnt'] = FixupCnts
-
-    '''
-    message DataLayoutInfo {
-        message DataLayoutTuple{
-        optional uint32 data_size = 1;
-        optional string section = 2;
-        optional uint32 offset = 3;
-        }
-        repeated DataLayoutTuple binary_datalayout = 1;
-    }
-    '''
+    # datalayout
     datalayout_info = []
-
-    for fi in range(len(dataLayout)):                     # dataLayout 是 repeated
-        for d in dataLayout[fi].binary_datalayout:        # 每个元素里才有 binary_datalayout
+    for fi in range(len(dataLayout)):
+        for d in dataLayout[fi].binary_datalayout:
             datalayout_info.append((
                 d.section,
                 d.data_size,
                 d.offset,
             ))
-    _collectDataSet(C.DS_DATALAYOUT_INFO, datalayout_info)
+    _collect_dataset(dataset, C.DS_DATALAYOUT_INFO, datalayout_info)
 
     return dataset
 
 
 def read(metaData, hasRandSection):
     """
-    Deserialize the metadata for randomization in google protobuf format
-    :param metaData: target file name
-    :param isDebug:
-    :return:
+    Deserialize the metadata for randomization in google protobuf format.
     """
     elf = elfParser.ELFParser(metaData)
     if ".rand" not in elf.section_offset:
         raise RuntimeError(f"cannot find .rand section in {metaData}")
-    
+
     randStart, randSize = elf.section_offset[".rand"]
     with open(metaData, "rb") as fr:
         fr.seek(randStart, 0)
         randBytes = fr.read(randSize)
 
-    # 解析 protobuf
     randInfo = shuffleInfo_pb2.ReorderInfo()
     if hasRandSection:
         try:
-            # randInfo.ParseFromString(gzip.open(metaData, "rb").read())
-            # 如果是 gzip 格式，这里会成功；不是 gzip 会抛 OSError/BadGzipFile
+            # NOTE: 行为保持：只捕获 IOError（即使 gzip.decompress 更常抛 OSError）
             decompressed = gzip.decompress(randBytes)
             randInfo.ParseFromString(decompressed)
         except IOError:
             print("Found a .rand section but not gzipped. Check out the linker")
     else:
-        # randInfo.ParseFromString(open(metaData, "rb").read())
         randInfo.ParseFromString(randBytes)
 
-    # dump .rand section
+    # dump .rand section（保持调用顺序与副作用）
     reader.readOnly(randInfo, randInfo.bin.rand_obj_offset, elf)
     return deserializeInfo(randInfo)
-

@@ -68,7 +68,7 @@ public:
   /// xie:
   ShuffleInfo::ReorderInfo* reorderInfo = nullptr;
   mutable std::list<std::tuple<unsigned, unsigned, unsigned, unsigned, unsigned, MCSection*, MCSection*, MCSection*, int64_t, const MCSymbol*, const MCSymbol*>>
-      *FixupsText, *FixupsRodata, *FixupsData, *FixupsDataRel, *FixupsInitArray;
+      *FixupsText, *FixupsRodata, *FixupsData, *FixupsDataRel, *FixupsInitArray, *FixupsFiniArray; // wjw-add fini_array
   mutable std::map<std::string, unsigned>* JumpTableTargets;
 
 

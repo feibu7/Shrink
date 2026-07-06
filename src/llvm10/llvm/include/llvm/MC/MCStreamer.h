@@ -63,8 +63,8 @@ struct BasicBlockNode_{
   uint64_t fragStartOffset;
   uint32_t bblSize;
   MCSection* section;
-  bool hasConditionIns; // wjw-add whether the basci block has condition instruction
-  uint32_t ciOffset; // wjw-add condition instruction offset in this basic block
+  // bool hasConditionIns; // wjw-add whether the basci block has condition instruction
+  // uint32_t ciOffset; // wjw-add condition instruction offset in this basic block
 
   struct BasicBlockNode_* next; // link next basic block
 };
@@ -299,7 +299,7 @@ public:
 
   /// 2. Storing the pointer metadata of the current object file.
   mutable std::list<std::tuple<unsigned, unsigned, unsigned, unsigned, unsigned, MCSection*, MCSection*, MCSection*, int64_t, const MCSymbol*, const MCSymbol*>>
-      FixupsText, FixupsRodata, FixupsData, FixupsDataRel, FixupsInitArray;
+      FixupsText, FixupsRodata, FixupsData, FixupsDataRel, FixupsInitArray, FixupsFiniArray; // wjw-add fini_array
 
   /// 3. Storing the Jump Table
   mutable std::map<std::string, unsigned> JumpTableTargets;

@@ -1097,6 +1097,7 @@ static const char* fixupLookupSections[] =
         ".data",
         ".data.rel.ro",
         ".init_array",
+        ".fini_array",
     };
 
 
@@ -1116,6 +1117,7 @@ ShuffleInfo::ReorderInfo_FixupInfo_FixupTuple* getFixupTuple(ShuffleInfo::Reorde
   case 2: return FI->add_data();
   case 3: return FI->add_datarel();
   case 4: return FI->add_initarray();
+  case 5: return FI->add_finiarray(); // wjw -add
   default: llvm_unreachable("[CCR-Error] ShuffleInfo::getFixupTuple - No such section to collect fixups!");
   }
 }
@@ -1339,6 +1341,7 @@ uint64_t ELFWriter::writeObject(MCAssembler &Asm, const MCAsmLayout &Layout) {
     collectFixups(Layout.getAssembler().FixupsData, fixupInfo, ".data");
     collectFixups(Layout.getAssembler().FixupsDataRel, fixupInfo, ".data.rel.ro");
     collectFixups(Layout.getAssembler().FixupsInitArray, fixupInfo, ".init_array");
+    collectFixups(Layout.getAssembler().FixupsFiniArray, fixupInfo, ".fini_array");
 
     /// Step 2.  Serialize metadata and write to the object file
     uint64_t SecStart = W.OS.tell();

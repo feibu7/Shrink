@@ -52,7 +52,7 @@ SEC_GOT       = '.got'
 SEC_INIT      = '.init'
 SEC_FINI      = '.fini'
 SEC_PLT       = '.plt'
-SEC_RAND      = '.rand'
+SEC_DYNAMIC   = '.dynamic'
 
 # Type definitions
 BBL_TYPE   = {0: "BBL", 1: "FUN", 2: "OBJ"}
@@ -121,6 +121,94 @@ SHRINKER_LOGO = """
   - PointerScope: Understanding Pointer Patching for Code Transformation
 """
 
+# ============================================================
+# x86-64 relocation tables (numeric keys, low-coupling)
+# Used by Fixups._processRefs (do NOT require R_X86_64_* symbols)
+# ============================================================
+
+X64_RELOC_NAME_NUM = {
+    1:  'R_X86_64_64',
+    10: 'R_X86_64_32',
+    11: 'R_X86_64_32S',
+    12: 'R_X86_64_16',
+    14: 'R_X86_64_8',
+
+    24: 'R_X86_64_PC64',
+    2:  'R_X86_64_PC32',
+    39: 'R_X86_64_PC32_BND',
+    13: 'R_X86_64_PC16',
+    15: 'R_X86_64_PC8',
+
+    25: 'R_X86_64_GOTOFF64',
+    4:  'R_X86_64_PLT32',
+    40: 'R_X86_64_PLT32_BND',
+    31: 'R_X86_64_PLTOFF64',
+
+    9:  'R_X86_64_GOTPCREL',
+    41: 'R_X86_64_GOTPCRELX',
+    42: 'R_X86_64_REX_GOTPCRELX',
+    28: 'R_X86_64_GOTPCREL64',
+    3:  'R_X86_64_GOT32',
+    27: 'R_X86_64_GOT64',
+    30: 'R_X86_64_GOTPLT64',
+    26: 'R_X86_64_GOTPC32',
+    29: 'R_X86_64_GOTPC64',
+
+    19: 'R_X86_64_TLSGD',
+    20: 'R_X86_64_TLSLD',
+    34: 'R_X86_64_GOTPC32_TLSDESC',
+    35: 'R_X86_64_TLSDESC_CALL',
+    17: 'R_X86_64_DTPOFF64',
+    21: 'R_X86_64_DTPOFF32',
+    22: 'R_X86_64_GOTTPOFF',
+    23: 'R_X86_64_TPOFF32',
+
+    37: 'R_X86_64_IRELATIVE',
+    38: 'R_X86_64_RELATIVE64',
+    8:  'R_X86_64_RELATIVE',
+
+    5:  'R_X86_64_COPY',
+    6:  'R_X86_64_GLOB_DAT',
+    7:  'R_X86_64_JUMP_SLOT',
+    18: 'R_X86_64_TPOFF64',
+    16: 'R_X86_64_DTPMOD64',
+    36: 'R_X86_64_TLSDESC',
+
+    32: 'R_X86_64_SIZE32',
+    33: 'R_X86_64_SIZE64',
+
+    0:  'R_X86_64_NONE',
+    250:'R_X86_64_GNU_VTINHERIT',
+    251:'R_X86_64_GNU_VTENTRY'
+}
+
+X64_RELOC_DEREF_SIZE_NUM = {
+    # 8-byte
+    1: 8, 24: 8, 25: 8, 27: 8, 28: 8, 29: 8, 30: 8, 31: 8, 33: 8,
+    16: 8, 17: 8, 18: 8, 38: 8,
+
+    # 4-byte
+    2: 4, 3: 4, 4: 4, 8: 4, 9: 4, 10: 4, 11: 4, 21: 4, 23: 4, 26: 4,
+    32: 4, 39: 4, 40: 4, 41: 4, 42: 4,
+
+    # 2-byte
+    12: 2, 13: 2,
+
+    # 1-byte
+    14: 1, 15: 1,
+
+    # NONE
+    0: 0,
+}
+
+X64_PC_REL_RELOCS_NUM = {
+    2, 13, 15, 24, 39,   # PC*
+    4, 40,               # PLT*
+    9, 41, 42, 26, 29,   # GOTPCREL*
+}
+
+DEREF_FMT = {1: "<b", 2: "<h", 4: "<i", 8: "<q"}
+
 # ELF x86-64 relocation types (AMD64 ABI)
 R_X86_64_NONE       = 0
 R_X86_64_64         = 1
@@ -135,3 +223,4 @@ R_X86_64_GOTPCREL   = 9
 R_X86_64_32         = 10
 R_X86_64_32S        = 11
 R_X86_64_IRELATIVE  = 0x25
+

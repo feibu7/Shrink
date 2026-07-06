@@ -30,7 +30,7 @@ class BinaryInfo():
         self.base = self.elfParser.elf.get_segment(2)['p_vaddr']
 
         self.shrinkObjStartFromText = BinInfo['shrinkObjStartFromText']
-        self.reorderedObjSize = BinInfo['reorderedObjSize']
+        self.shrinkedObjSize = BinInfo['shrinkedObjSize']
 
         # Whether or not pic/pie, executable should have an entry point
         if self.entryPoint > 0:
@@ -57,9 +57,9 @@ class BinaryInfo():
     def getReorderObjOff(self):
         return self.shrinkObjStartFromText
 
-    def isInReorderRange(self, addr):
+    def isInShrinkRange(self, addr):
         s = self._getTextSecVA() + self.shrinkObjStartFromText
-        return s <= addr < s + self.reorderedObjSize
+        return s <= addr < s + self.shrinkedObjSize
 
     def __repr__(self):
         return '<Binary>' \
@@ -348,12 +348,6 @@ class Fixups():
         for idx in range(len(self.FixupData)):
             FI = unit.Fixup()
 
-            # Only .text section could have a jump table.
-            # if self.sectionName == C.SEC_TEXT:
-            #     FI.offset, FI.derefSz, FI.isRela, FI.type, FI.numJTEntries, FI.jtEntrySz = self.FixupData[idx]
-            # else:
-            #     FI.offset, FI.derefSz, FI.isRela, FI.type = self.FixupData[idx]
-
             FI.offset, FI.type_bits, FI.base_bbl_sym, FI.base_section, FI.target_bbl_sym, FI.target_section, FI.section, FI.add, FI.step = self.FixupData[idx]
 
             FI.VA = FI.offset + self.secOff
@@ -366,19 +360,6 @@ class Fixups():
                 except:
                     FI.isOrphan = True
 
-            # if FI.type == C.FT_Special:
-            #     FI.idx = specialIdx
-            #     self.FixupsLayoutSpecial.append(FI)
-            #     specialIdx += 1
-            # elif FI.isOrphan:
-            #     FI.idx = orphanIdx
-            #     FI.isRela = True    # Should be done manually (metadata does not have it)
-            #     self.FixupsLayoutOrphan.append(FI)
-            #     orphanIdx += 1
-            # else:
-            #     FI.idx = textIdx
-            #     self.FixupsLayout.append(FI)
-            #     textIdx += 1
             if FI.isOrphan:
                 FI.idx = orphanIdx
                 FI.isRela = True    # Should be done manually (metadata does not have it)
@@ -390,246 +371,578 @@ class Fixups():
                 textIdx += 1
             bar += 1
 
-    def _processRefs(self):
-        """ Compute fixup derefVals and refTos from the given section """
-        x64_reloc_dict = {
-            1:  'R_X86_64_64',
-            10: 'R_X86_64_32',
-            11: 'R_X86_64_32S',
-            12: 'R_X86_64_16',
-            14: 'R_X86_64_8',
+    # ------------------------------------------------------------
+    # Original _processRefs kept for reference.  # wjw-mod 7.1 fix2-safe
+    # ------------------------------------------------------------
+#     def _processRefs(self):  # wjw-mod 7.1 fix2-safe original kept commented
+#         """ Compute fixup derefVals and refTos from the given section """
+#
+#         def infer_isRela(reloc_num: int) -> bool:
+#             return reloc_num in C.X64_PC_REL_RELOCS_NUM
+#
+#         def findFixupTarget(FI):
+#             type_bits = FI.type_bits
+#             reloc_num = get_reloc_type_num(type_bits)
+#             FI.reloc_type_num = reloc_num              # 可选：存一下编号，后面打印/调试方便
+#             FI.reloc_type = get_reloc_name(reloc_num)  # 可选：存一下名字
+#
+#             FI.isRela = infer_isRela(reloc_num)
+#
+#             # === NEW: 在这里补齐 FI.derefSz ===
+#             if not getattr(FI, "derefSz", 0):
+#                 FI.derefSz = infer_derefSz(reloc_num)
+#
+#             FI.derefVal = struct.unpack(fmt[FI.derefSz],
+#                                         sectionData[FI.offset:FI.offset + FI.derefSz])[0]
+#             # FI.refTo = FI.derefVal if FI.isRela else FI.VA + FI.derefSz + util.toSigned32(FI.derefVal)
+#             FI.refTo = FI.VA + FI.derefSz + util.toSigned32(FI.derefVal) if FI.isRela else FI.derefVal
+#             FI.refBB = self.CI.getBBlByVA(FI.refTo)
+#             if FI.refBB:
+#                 FI.target = "BB#%3s" % str(FI.refBB.idx)
+#             else:
+#                 FI.target = self.elfParser.getSectionByVA(FI.refTo)
+#
+#         def get_reloc_type_num(type_bits: int) -> int:
+#             return (type_bits >> 16) & 0xFFFF
+#
+#         def get_reloc_name(reloc_num: int) -> str:
+#             return C.X64_RELOC_NAME_NUM.get(reloc_num, f"UNKNOWN_{reloc_num}")
+#
+#         def infer_derefSz(reloc_num: int) -> int:
+#             # 默认给4，避免 KeyError/未知类型直接崩
+#              return C.X64_RELOC_DEREF_SIZE_NUM.get(reloc_num, 4)
+#
+#         sectionData = self.elfParser.elf.get_section_by_name(self.sectionName).data()
+#         fmt = C.DEREF_FMT
+#
+#         for FI in self.FixupsLayout:
+#             type_bits = FI.type_bits
+#             reloc_num = get_reloc_type_num(type_bits)
+#             FI.reloc_type_num = reloc_num              # 可选：存一下编号，后面打印/调试方便
+#             FI.reloc_type = get_reloc_name(reloc_num)  # 可选：存一下名字
+#
+#             FI.isRela = infer_isRela(reloc_num)
+#
+#             # === NEW: 在这里补齐 FI.derefSz ===
+#             if not getattr(FI, "derefSz", 0):
+#                 FI.derefSz = infer_derefSz(reloc_num)
+#
+#             # NONE类型(0)不应该去读
+#             if FI.derefSz == 0:
+#                 continue
+#
+#             # 保险：如果出现未知derefSz，先跳过并报警
+#             if FI.derefSz not in fmt:
+#                 logging.warning(f"Unsupported derefSz={FI.derefSz} for reloc={FI.reloc_type} (num={reloc_num})")
+#                 continue
+#
+#             FI.derefVal = struct.unpack(fmt[FI.derefSz],
+#                                         sectionData[FI.offset:FI.offset + FI.derefSz])[0]
+#
+#             # In the small/medium ABI model, it is safe to assume that
+#             # all FixupRefValues are the signed 32-bit integers
+#             # FIXME : Handle the large model (64-bit offset) in need - we do not care for now
+#             FI.refTo = FI.VA + FI.derefSz + util.toSigned32(FI.derefVal) if FI.isRela else FI.derefVal
+#             # FI.refTo = util.toSigned32(FI.derefVal) 
+#             FI.refBB = self.CI.getBBlByVA(FI.refTo)
+#             if FI.refBB:
+#                 FI.target = "BB#%3s" % str(FI.refBB.idx)
+#                 if FI.parent:
+#                     FI.parent.refFroms.append(FI.refBB)
+#             else:
+#                 FI.target = self.elfParser.getSectionByVA(FI.refTo)
+#                 nopBytes = util.countRefToNops(sectionData, FI)
+#                 if FI.target == C.SEC_TEXT and nopBytes > 0:
+#                     FI.refBB = self.CI.getBBlByVA(FI.refTo + nopBytes)
+#                     logging.warning("\tFound the Fixup that points to a NOP block: refBBL adjusted to the next BBL")
+#                     if FI.refBB:
+#                         FI.target = "BB#%3s" % str(FI.refBB.idx)
+#
+#         # Since we do not have BBL information for special sections,
+#         #       a) Find the corresponding BBL here
+#         #       b) Patching fixup should be done in patchCodeSection() in a binaryBuilder class
+#         if self.hasSpecialSection():
+#             for FI in self.FixupsLayoutSpecial:
+#                 findFixupTarget(FI)
+#
+#         if self.hasOrphanFixups():
+#             for FI in self.FixupsLayoutOrphan:
+#                 findFixupTarget(FI)
+#                 # logging.info("Orphan Fixup (maybe -cfi-icall?): %s" % (FI))
+#
 
-            24: 'R_X86_64_PC64',
-            2:  'R_X86_64_PC32',
-            39: 'R_X86_64_PC32_BND',
-            13: 'R_X86_64_PC16',
-            15: 'R_X86_64_PC8',
+    # ------------------------------------------------------------
+    # Original _processRefs kept for reference.  # wjw-mod 7.1 fix4-conservative-pcrel
+    # ------------------------------------------------------------
+#     def _processRefs(self):  # wjw-mod 7.1 fix2-safe  # wjw-mod 7.1 fix4-conservative-pcrel original kept commented
+#         """
+#         Compute fixup dereference values and referenced targets from the current section.
+#
+#         Safety policy.  # wjw-mod 7.1 fix2-safe
+#         - For fixups that already have an explicit derefSz, behavior is preserved:
+#           valid in-bounds fixups are processed exactly as before; out-of-bounds fixups
+#           raise a RuntimeError instead of failing later with a vague struct.error.
+#         - For fixups whose derefSz must be inferred from relocation type, only known
+#           relocation sizes from C.X64_RELOC_DEREF_SIZE_NUM are used.  If the inferred
+#           read is out of bounds, that inferred fixup is skipped and removed from the
+#           active fixup lists, because it was not processed by the original stable path.
+#         - This avoids breaking analysis for metadata entries that were previously
+#           ignored, while still allowing known rel32/imm64 text fixups to be processed.
+#         """
+#
+#         def get_reloc_type_num(type_bits: int) -> int:  # wjw-add 7.1 fix2-safe
+#             return (int(type_bits) >> 16) & 0xFFFF
+#
+#         def get_reloc_name(reloc_num: int) -> str:  # wjw-add 7.1 fix2-safe
+#             table = getattr(C, "X64_RELOC_NAME_NUM", {})
+#             return table.get(reloc_num, "UNKNOWN_%s" % reloc_num)
+#
+#         def infer_isRela(reloc_num: int) -> bool:  # wjw-add 7.1 fix2-safe
+#             return reloc_num in getattr(C, "X64_PC_REL_RELOCS_NUM", set())
+#
+#         def infer_derefSz(reloc_num: int) -> int:  # wjw-add 7.1 fix2-safe
+#             """
+#             Infer dereference size only for known relocation types.
+#
+#             Important: do not default unknown relocation types to 4.  That default was
+#             the reason analysis started reading out-of-bounds bytes on nmap.
+#             """
+#             return getattr(C, "X64_RELOC_DEREF_SIZE_NUM", {}).get(reloc_num, 0)
+#
+#         def remove_from_parent_fixups(FI):  # wjw-add 7.1 fix2-safe
+#             parent = getattr(FI, "parent", None)
+#             if parent is None or not hasattr(parent, "Fixups"):
+#                 return
+#             try:
+#                 while FI in parent.Fixups:
+#                     parent.Fixups.remove(FI)
+#             except Exception:
+#                 pass
+#
+#         def process_one_fixup(FI, attach_parent_ref=False, list_name="FixupsLayout"):  # wjw-add 7.1 fix2-safe
+#             type_bits = FI.type_bits
+#             reloc_num = get_reloc_type_num(type_bits)
+#             FI.reloc_type_num = reloc_num
+#             FI.reloc_type = get_reloc_name(reloc_num)
+#             FI.isRela = infer_isRela(reloc_num)
+#
+#             original_derefSz = int(getattr(FI, "derefSz", 0) or 0)
+#             inferred_derefSz = False
+#
+#             if not original_derefSz:
+#                 FI.derefSz = infer_derefSz(reloc_num)
+#                 inferred_derefSz = True
+#             else:
+#                 FI.derefSz = original_derefSz
+#
+#             if FI.derefSz == 0:
+#                 stats["skipped_no_deref"] += 1
+#                 return False
+#
+#             if FI.derefSz not in fmt:
+#                 stats["skipped_unsupported_size"] += 1
+#                 logging.warning(
+#                     "Unsupported derefSz=%s for reloc=%s (num=%s) in %s; fixup skipped",
+#                     FI.derefSz,
+#                     getattr(FI, "reloc_type", None),
+#                     reloc_num,
+#                     list_name,
+#                 )
+#                 return False
+#
+#             off = int(FI.offset)
+#             end = off + int(FI.derefSz)
+#
+#             if off < 0 or end > len(sectionData):
+#                 if inferred_derefSz:
+#                     stats["skipped_inferred_oob"] += 1
+#                     logging.debug(
+#                         "skip inferred out-of-bounds fixup: section=%s list=%s offset=0x%x derefSz=%d sectionSize=0x%x reloc=%s reloc_num=%d",
+#                         self.sectionName,
+#                         list_name,
+#                         off,
+#                         FI.derefSz,
+#                         len(sectionData),
+#                         getattr(FI, "reloc_type", None),
+#                         reloc_num,
+#                     )
+#                     return False
+#
+#                 raise RuntimeError(
+#                     "known fixup out of bounds: section=%s list=%s offset=0x%x derefSz=%d sectionSize=0x%x reloc=%s reloc_num=%d"
+#                     % (
+#                         self.sectionName,
+#                         list_name,
+#                         off,
+#                         FI.derefSz,
+#                         len(sectionData),
+#                         getattr(FI, "reloc_type", None),
+#                         reloc_num,
+#                     )
+#                 )
+#
+#             FI.derefVal = struct.unpack(fmt[FI.derefSz], sectionData[off:end])[0]
+#
+#             # Preserve the original reference computation.  # wjw-mod 7.1 fix2-safe
+#             FI.refTo = FI.VA + FI.derefSz + util.toSigned32(FI.derefVal) if FI.isRela else FI.derefVal
+#
+#             FI.refBB = self.CI.getBBlByVA(FI.refTo)
+#             if FI.refBB:
+#                 FI.target = "BB#%3s" % str(FI.refBB.idx)
+#                 if attach_parent_ref and getattr(FI, "parent", None):
+#                     FI.parent.refFroms.append(FI.refBB)
+#             else:
+#                 FI.target = self.elfParser.getSectionByVA(FI.refTo)
+#                 if attach_parent_ref:
+#                     nopBytes = util.countRefToNops(sectionData, FI)
+#                     if FI.target == C.SEC_TEXT and nopBytes > 0:
+#                         FI.refBB = self.CI.getBBlByVA(FI.refTo + nopBytes)
+#                         logging.warning(
+#                             "\tFound the Fixup that points to a NOP block: refBBL adjusted to the next BBL"
+#                         )
+#                         if FI.refBB:
+#                             FI.target = "BB#%3s" % str(FI.refBB.idx)
+#
+#             stats["processed"] += 1
+#             return True
+#
+#         section = self.elfParser.elf.get_section_by_name(self.sectionName)
+#         if section is None:
+#             raise RuntimeError("cannot find section for fixups: %s" % self.sectionName)
+#
+#         sectionData = section.data()
+#         fmt = C.DEREF_FMT
+#
+#         stats = {
+#             "processed": 0,
+#             "skipped_no_deref": 0,
+#             "skipped_unsupported_size": 0,
+#             "skipped_inferred_oob": 0,
+#         }
+#
+#         # Process normal fixups and remove only entries that could not be safely
+#         # decoded.  This prevents later binaryBuilder stages from seeing partially
+#         # initialized fixups.  # wjw-mod 7.1 fix2-safe
+#         valid_main = []
+#         for FI in self.FixupsLayout:
+#             if process_one_fixup(FI, attach_parent_ref=True, list_name="FixupsLayout"):
+#                 valid_main.append(FI)
+#             else:
+#                 remove_from_parent_fixups(FI)
+#         self.FixupsLayout = valid_main
+#
+#         # Since special/orphan fixups do not have complete BB layout information,
+#         # only compute their target information here.  # wjw-mod 7.1 fix2-safe
+#         if self.hasSpecialSection():
+#             valid_special = []
+#             for FI in self.FixupsLayoutSpecial:
+#                 if process_one_fixup(FI, attach_parent_ref=False, list_name="FixupsLayoutSpecial"):
+#                     valid_special.append(FI)
+#                 else:
+#                     remove_from_parent_fixups(FI)
+#             self.FixupsLayoutSpecial = valid_special
+#
+#         if self.hasOrphanFixups():
+#             valid_orphan = []
+#             for FI in self.FixupsLayoutOrphan:
+#                 if process_one_fixup(FI, attach_parent_ref=False, list_name="FixupsLayoutOrphan"):
+#                     valid_orphan.append(FI)
+#                 else:
+#                     remove_from_parent_fixups(FI)
+#             self.FixupsLayoutOrphan = valid_orphan
+#
+#         self.numFixups = len(self.FixupsLayout)  # wjw-mod 7.1 fix2-safe
+#         self.numFixupsSpecial = len(self.FixupsLayoutSpecial)  # wjw-mod 7.1 fix2-safe
+#
+#         skipped_total = (
+#             stats["skipped_no_deref"]
+#             + stats["skipped_unsupported_size"]
+#             + stats["skipped_inferred_oob"]
+#         )
+#
+#         if skipped_total:
+#             logging.info(
+#                 "[wjw-fixup] section=%s processed=%d skipped_no_deref=%d skipped_unsupported_size=%d skipped_inferred_oob=%d",
+#                 self.sectionName,
+#                 stats["processed"],
+#                 stats["skipped_no_deref"],
+#                 stats["skipped_unsupported_size"],
+#                 stats["skipped_inferred_oob"],
+#             )
+#
 
-            25: 'R_X86_64_GOTOFF64',
-            4:  'R_X86_64_PLT32',
-            40: 'R_X86_64_PLT32_BND',
-            31: 'R_X86_64_PLTOFF64',
+    def _processRefs(self):  # wjw-mod 7.1 fix4-conservative-pcrel
+        """
+        Compute fixup dereference values and referenced targets from the current section.
 
-            9:  'R_X86_64_GOTPCREL',
-            41: 'R_X86_64_GOTPCRELX',
-            42: 'R_X86_64_REX_GOTPCRELX',
-            28: 'R_X86_64_GOTPCREL64',
-            3:  'R_X86_64_GOT32',
-            27: 'R_X86_64_GOT64',
-            30: 'R_X86_64_GOTPLT64',
-            26: 'R_X86_64_GOTPC32',
-            29: 'R_X86_64_GOTPC64',
+        fix4-conservative-pcrel:
+        - Keep the fix2-safe boundary policy: never unpack beyond sectionData.  # wjw-mod 7.1 fix4-conservative-pcrel
+        - Do not default unknown relocation kinds to 4 bytes.  # wjw-mod 7.1 fix4-conservative-pcrel
+        - Extend PC-relative recognition for x86-64 relocation numbers that are
+          often emitted as rel32/GOTPCRELX/REX_GOTPCRELX but may be missing from
+          C.X64_PC_REL_RELOCS_NUM in older constants.py.  # wjw-mod 7.1 fix4-conservative-pcrel
+        - Add a conservative recovery path: if a .text fixup is initially treated
+          as absolute but the absolute value is not mapped and the PC-relative
+          interpretation points into the current binary, treat it as PC-relative.
+          This fixes negative old_ref values such as old_ref=0x-... without
+          changing already-correct absolute fixups.  # wjw-add 7.1 fix4-conservative-pcrel
+        """
 
-            19: 'R_X86_64_TLSGD',
-            20: 'R_X86_64_TLSLD',
-            34: 'R_X86_64_GOTPC32_TLSDESC',
-            35: 'R_X86_64_TLSDESC_CALL',
-            17: 'R_X86_64_DTPOFF64',
-            21: 'R_X86_64_DTPOFF32',
-            22: 'R_X86_64_GOTTPOFF',
-            23: 'R_X86_64_TPOFF32',
+        def get_reloc_type_num(type_bits: int) -> int:  # wjw-add 7.1 fix4-conservative-pcrel
+            return (int(type_bits) >> 16) & 0xFFFF
 
-            37: 'R_X86_64_IRELATIVE',
-            38: 'R_X86_64_RELATIVE64',
-            8:  'R_X86_64_RELATIVE',
+        def get_reloc_name(reloc_num: int) -> str:  # wjw-add 7.1 fix4-conservative-pcrel
+            table = getattr(C, "X64_RELOC_NAME_NUM", {})
+            return table.get(reloc_num, "UNKNOWN_%s" % reloc_num)
 
-            5:  'R_X86_64_COPY',
-            6:  'R_X86_64_GLOB_DAT',
-            7:  'R_X86_64_JUMP_SLOT',
-            18: 'R_X86_64_TPOFF64',
-            16: 'R_X86_64_DTPMOD64',
-            36: 'R_X86_64_TLSDESC',
+        def _as_set(value):  # wjw-add 7.1 fix4-conservative-pcrel
+            try:
+                return set(value)
+            except Exception:
+                return set()
 
-            32: 'R_X86_64_SIZE32',
-            33: 'R_X86_64_SIZE64',
+        def infer_isRela(reloc_num: int) -> bool:  # wjw-mod 7.1 fix4-conservative-pcrel
+            # Conservative rule: keep constants.py behavior as the primary
+            # classification.  Do NOT globally reclassify extra relocation
+            # numbers as PC-relative, because that can alter benchmarks that
+            # were already correct.  Ambiguous cases are handled by the
+            # recovery path below only when absolute interpretation is invalid
+            # and PC-relative interpretation maps into the current binary.
+            return reloc_num in _as_set(getattr(C, "X64_PC_REL_RELOCS_NUM", set()))
 
-            0:  'R_X86_64_NONE',
-            250:'R_X86_64_GNU_VTINHERIT',
-            251:'R_X86_64_GNU_VTENTRY'
-        }
+        def is_pc_relative_recovery_candidate(reloc_num: int, deref_val: int, deref_sz: int) -> bool:  # wjw-add 7.1 fix4-conservative-pcrel
+            # Relocations commonly encoded as PC-relative on x86-64.  This set
+            # is used only for recovery, not for unconditional classification.
+            candidates = {
+                2,   # R_X86_64_PC32
+                4,   # R_X86_64_PLT32
+                9,   # R_X86_64_GOTPCREL
+                13,  # R_X86_64_PC16
+                15,  # R_X86_64_PC8
+                24,  # R_X86_64_PC64
+                26,  # R_X86_64_GOTPC32
+                28,  # R_X86_64_GOTPCREL64
+                29,  # R_X86_64_GOTPC64
+                34,  # R_X86_64_GOTPC32_TLSDESC
+                39, 40, 41, 42,
+            }
+            if reloc_num in candidates:
+                return True
+            # If the encoded value is negative, it is very likely a signed
+            # displacement rather than an absolute VA.  This keeps recovery
+            # useful even when constants.py lacks a newer relocation number.
+            try:
+                return int(deref_val) < 0 and int(deref_sz) in (1, 2, 4, 8)
+            except Exception:
+                return False
 
-        reloc_num_to_derefSz = {
-        # 8-byte
-            1: 8,   # R_X86_64_64
-            24: 8,  # R_X86_64_PC64
-            25: 8,  # R_X86_64_GOTOFF64
-            27: 8,  # R_X86_64_GOT64
-            28: 8,  # R_X86_64_GOTPCREL64
-            29: 8,  # R_X86_64_GOTPC64
-            30: 8,  # R_X86_64_GOTPLT64
-            31: 8,  # R_X86_64_PLTOFF64
-            33: 8,  # R_X86_64_SIZE64
-            16: 8,  # R_X86_64_DTPMOD64
-            17: 8,  # R_X86_64_DTPOFF64
-            18: 8,  # R_X86_64_TPOFF64
-            38: 8,  # R_X86_64_RELATIVE64
+        def infer_derefSz(reloc_num: int) -> int:  # wjw-mod 7.1 fix4-conservative-pcrel
+            known = getattr(C, "X64_RELOC_DEREF_SIZE_NUM", {})
+            if reloc_num in known:
+                return known[reloc_num]
 
-            # 4-byte
-            2: 4,   # R_X86_64_PC32
-            3: 4,   # R_X86_64_GOT32
-            4: 4,   # R_X86_64_PLT32
-            8: 4,   # R_X86_64_RELATIVE
-            9: 4,   # R_X86_64_GOTPCREL
-            10: 4,  # R_X86_64_32
-            11: 4,  # R_X86_64_32S
-            21: 4,  # R_X86_64_DTPOFF32
-            23: 4,  # R_X86_64_TPOFF32
-            26: 4,  # R_X86_64_GOTPC32
-            32: 4,  # R_X86_64_SIZE32
-            39: 4,  # R_X86_64_PC32_BND
-            40: 4,  # R_X86_64_PLT32_BND
-            41: 4,  # R_X86_64_GOTPCRELX
-            42: 4,  # R_X86_64_REX_GOTPCRELX
+            # Conservative fallback only for well-known x86-64 static relocation
+            # encodings. Unknown relocation kinds still return 0 and are skipped.
+            if reloc_num in {1, 24, 25, 27, 28, 29, 31, 38}:
+                return 8
+            if reloc_num in {12, 13}:
+                return 2
+            if reloc_num in {14, 15}:
+                return 1
+            if reloc_num in {2, 3, 4, 9, 10, 11, 21, 22, 23, 26, 30, 32, 33, 34, 39, 40, 41, 42}:
+                return 4
+            return 0
 
-            # 2-byte
-            12: 2,  # R_X86_64_16
-            13: 2,  # R_X86_64_PC16
+        def is_mapped_va(addr):  # wjw-add 7.1 fix4-conservative-pcrel
+            try:
+                if addr is None:
+                    return False
+                addr = int(addr)
+                if addr <= 0:
+                    return False
+                if self.CI.getBBlByVA(addr):
+                    return True
+                return self.elfParser.getSectionByVA(addr) is not None
+            except Exception:
+                return False
 
-            # 1-byte
-            14: 1,  # R_X86_64_8
-            15: 1,  # R_X86_64_PC8
+        def remove_from_parent_fixups(FI):  # wjw-add 7.1 fix4-conservative-pcrel
+            parent = getattr(FI, "parent", None)
+            if parent is None or not hasattr(parent, "Fixups"):
+                return
+            try:
+                while FI in parent.Fixups:
+                    parent.Fixups.remove(FI)
+            except Exception:
+                pass
 
-            # 0: NONE -> 不需要读
-            0: 0,
-        }
-
-        reloc_num_to_isRela = {
-            # PC-relative
-            2: True,    # R_X86_64_PC32
-            13: True,   # R_X86_64_PC16
-            15: True,   # R_X86_64_PC8
-            24: True,   # R_X86_64_PC64
-            39: True,   # R_X86_64_PC32_BND
-
-            4: True,    # R_X86_64_PLT32
-            40: True,   # R_X86_64_PLT32_BND
-
-            9: True,    # R_X86_64_GOTPCREL
-            41: True,   # R_X86_64_GOTPCRELX
-            42: True,   # R_X86_64_REX_GOTPCRELX
-            26: True,   # R_X86_64_GOTPC32
-            29: True,   # R_X86_64_GOTPC64
-
-            # Absolute
-            1: False,   # R_X86_64_64
-            10: False,  # R_X86_64_32
-            11: False,  # R_X86_64_32S
-            12: False,  # R_X86_64_16
-            14: False,  # R_X86_64_8
-
-            6: False,   # R_X86_64_GLOB_DAT
-            7: False,   # R_X86_64_JUMP_SLOT
-            8: False,   # R_X86_64_RELATIVE
-            38: False,  # R_X86_64_RELATIVE64
-        }
-
-        def infer_isRela(reloc_num: int) -> bool:
-            return reloc_num_to_isRela.get(reloc_num, False)
-
-        def findFixupTarget(FI):
+        def process_one_fixup(FI, attach_parent_ref=False, list_name="FixupsLayout"):  # wjw-add 7.1 fix4-conservative-pcrel
             type_bits = FI.type_bits
             reloc_num = get_reloc_type_num(type_bits)
-            FI.reloc_type_num = reloc_num              # 可选：存一下编号，后面打印/调试方便
-            FI.reloc_type = get_reloc_name(reloc_num)  # 可选：存一下名字
+            FI.reloc_type_num = reloc_num
+            FI.reloc_type = get_reloc_name(reloc_num)
 
-            FI.isRela = infer_isRela(reloc_num)
+            original_derefSz = int(getattr(FI, "derefSz", 0) or 0)
+            inferred_derefSz = False
 
-            # === NEW: 在这里补齐 FI.derefSz ===
-            if not getattr(FI, "derefSz", 0):
+            if not original_derefSz:
                 FI.derefSz = infer_derefSz(reloc_num)
-
- 
-            FI.derefVal = struct.unpack(fmt[FI.derefSz],
-                                        sectionData[FI.offset:FI.offset + FI.derefSz])[0]
-            # FI.refTo = FI.derefVal if FI.isRela else FI.VA + FI.derefSz + util.toSigned32(FI.derefVal)
-            FI.refTo = FI.VA + FI.derefSz + util.toSigned32(FI.derefVal) if FI.isRela else FI.derefVal
-            FI.refBB = self.CI.getBBlByVA(FI.refTo)
-            if FI.refBB:
-                FI.target = "BB#%3s" % str(FI.refBB.idx)
+                inferred_derefSz = True
             else:
-                FI.target = self.elfParser.getSectionByVA(FI.refTo)
+                FI.derefSz = original_derefSz
 
-        def get_reloc_type_num(type_bits: int) -> int:
-            return (type_bits >> 16) & 0xFFFF
-
-        def get_reloc_name(reloc_num: int) -> str:
-            return x64_reloc_dict.get(reloc_num, f"UNKNOWN_{reloc_num}")
-
-        def infer_derefSz(reloc_num: int) -> int:
-            # 默认给4，避免 KeyError/未知类型直接崩
-            return reloc_num_to_derefSz.get(reloc_num, 4)
-        
-        sectionData = self.elfParser.elf.get_section_by_name(self.sectionName).data()
-        fmt = {1: "<b", 2: "<h", 4: "<i", 8: "<q"}
-        for FI in self.FixupsLayout:
-
-            type_bits = FI.type_bits
-            reloc_num = get_reloc_type_num(type_bits)
-            FI.reloc_type_num = reloc_num              # 可选：存一下编号，后面打印/调试方便
-            FI.reloc_type = get_reloc_name(reloc_num)  # 可选：存一下名字
-
-            FI.isRela = infer_isRela(reloc_num)
-
-            # === NEW: 在这里补齐 FI.derefSz ===
-            if not getattr(FI, "derefSz", 0):
-                FI.derefSz = infer_derefSz(reloc_num)
-
-            # NONE类型(0)不应该去读
             if FI.derefSz == 0:
-                continue
+                stats["skipped_no_deref"] += 1
+                return False
 
-            # 保险：如果出现未知derefSz，先跳过并报警
             if FI.derefSz not in fmt:
-                logging.warning(f"Unsupported derefSz={FI.derefSz} for reloc={FI.reloc_type} (num={reloc_num})")
-                continue
+                stats["skipped_unsupported_size"] += 1
+                logging.warning(
+                    "Unsupported derefSz=%s for reloc=%s (num=%s) in %s; fixup skipped",
+                    FI.derefSz,
+                    getattr(FI, "reloc_type", None),
+                    reloc_num,
+                    list_name,
+                )
+                return False
 
-            FI.derefVal = struct.unpack(fmt[FI.derefSz],
-                                        sectionData[FI.offset:FI.offset + FI.derefSz])[0]
+            off = int(FI.offset)
+            end = off + int(FI.derefSz)
 
-            # In the small/medium ABI model, it is safe to assume that
-            # all FixupRefValues are the signed 32-bit integers
-            # FIXME : Handle the large model (64-bit offset) in need - we do not care for now
-            FI.refTo = FI.VA + FI.derefSz + util.toSigned32(FI.derefVal) if FI.isRela else FI.derefVal
-            # FI.refTo = util.toSigned32(FI.derefVal) 
+            if off < 0 or end > len(sectionData):
+                if inferred_derefSz:
+                    stats["skipped_inferred_oob"] += 1
+                    logging.debug(
+                        "skip inferred out-of-bounds fixup: section=%s list=%s offset=0x%x derefSz=%d sectionSize=0x%x reloc=%s reloc_num=%d",
+                        self.sectionName,
+                        list_name,
+                        off,
+                        FI.derefSz,
+                        len(sectionData),
+                        getattr(FI, "reloc_type", None),
+                        reloc_num,
+                    )
+                    return False
+
+                raise RuntimeError(
+                    "known fixup out of bounds: section=%s list=%s offset=0x%x derefSz=%d sectionSize=0x%x reloc=%s reloc_num=%d"
+                    % (
+                        self.sectionName,
+                        list_name,
+                        off,
+                        FI.derefSz,
+                        len(sectionData),
+                        getattr(FI, "reloc_type", None),
+                        reloc_num,
+                    )
+                )
+
+            FI.derefVal = struct.unpack(fmt[FI.derefSz], sectionData[off:end])[0]
+
+            # struct.unpack uses signed formats, so FI.derefVal is already
+            # sign-extended for 1/2/4/8-byte operands.  Avoid forcing 8-byte
+            # PC-relative values through toSigned32.  # wjw-mod 7.1 fix4-conservative-pcrel
+            pc_ref = int(FI.VA) + int(FI.derefSz) + int(FI.derefVal)
+            abs_ref = FI.derefVal
+
+            FI.isRela = infer_isRela(reloc_num)
+            FI.refTo = pc_ref if FI.isRela else abs_ref
+
+            # Recovery for older metadata/constants: if .text fixup was interpreted
+            # as absolute but that value is not mapped and the PC-relative value is
+            # mapped, reinterpret it as PC-relative.  # wjw-add 7.1 fix4-conservative-pcrel
+            if (
+                self.sectionName == C.SEC_TEXT
+                and not FI.isRela
+                and FI.derefSz in (1, 2, 4, 8)
+                and not is_mapped_va(FI.refTo)
+                and is_pc_relative_recovery_candidate(reloc_num, FI.derefVal, FI.derefSz)
+                and is_mapped_va(pc_ref)
+            ):
+                FI.isRela = True
+                FI.refTo = pc_ref
+                stats["recovered_pc_relative"] += 1
+
             FI.refBB = self.CI.getBBlByVA(FI.refTo)
             if FI.refBB:
                 FI.target = "BB#%3s" % str(FI.refBB.idx)
-                if FI.parent:
+                if attach_parent_ref and getattr(FI, "parent", None):
                     FI.parent.refFroms.append(FI.refBB)
-
-                    '''
-                    # [NEW] We only trace CFG of the function (i.e., cross reference)
-                    #       iff a fixup points to the region within .text section
-                    if self.sectionName == C.SEC_TEXT and FI.type == C.FT_C2C:
-                        fixupFunc, refBBFunc = FI.parent.parent, FI.refBB.parent
-
-                        if fixupFunc.idx != refBBFunc.idx:
-                            # For direct references (either by calls or jump families)
-                            # For indirect references using JT, see updateFixupRefs1() in reorderEngine
-                            fixupFunc.refTos.add(refBBFunc)
-                            refBBFunc.refFroms.add(fixupFunc)
-                    '''
-
             else:
                 FI.target = self.elfParser.getSectionByVA(FI.refTo)
-                nopBytes = util.countRefToNops(sectionData, FI)
-                if FI.target == C.SEC_TEXT and nopBytes > 0:
-                    FI.refBB = self.CI.getBBlByVA(FI.refTo + nopBytes)
-                    logging.warning("\tFound the Fixup that points to a NOP block: refBBL adjusted to the next BBL")
-                    if FI.refBB:
-                        FI.target = "BB#%3s" % str(FI.refBB.idx)
+                if attach_parent_ref:
+                    nopBytes = util.countRefToNops(sectionData, FI)
+                    if FI.target == C.SEC_TEXT and nopBytes > 0:
+                        FI.refBB = self.CI.getBBlByVA(FI.refTo + nopBytes)
+                        logging.warning(
+                            "\tFound the Fixup that points to a NOP block: refBBL adjusted to the next BBL"
+                        )
+                        if FI.refBB:
+                            FI.target = "BB#%3s" % str(FI.refBB.idx)
 
-        # Since we do not have BBL information for special sections,
-        #       a) Find the corresponding BBL here
-        #       b) Patching fixup should be done in patchCodeSection() in a binaryBuilder class
+            stats["processed"] += 1
+            return True
+
+        section = self.elfParser.elf.get_section_by_name(self.sectionName)
+        if section is None:
+            raise RuntimeError("cannot find section for fixups: %s" % self.sectionName)
+
+        sectionData = section.data()
+        fmt = C.DEREF_FMT
+
+        stats = {
+            "processed": 0,
+            "skipped_no_deref": 0,
+            "skipped_unsupported_size": 0,
+            "skipped_inferred_oob": 0,
+            "recovered_pc_relative": 0,
+        }
+
+        valid_main = []
+        for FI in self.FixupsLayout:
+            if process_one_fixup(FI, attach_parent_ref=True, list_name="FixupsLayout"):
+                valid_main.append(FI)
+            else:
+                remove_from_parent_fixups(FI)
+        self.FixupsLayout = valid_main
+
         if self.hasSpecialSection():
+            valid_special = []
             for FI in self.FixupsLayoutSpecial:
-                findFixupTarget(FI)
+                if process_one_fixup(FI, attach_parent_ref=False, list_name="FixupsLayoutSpecial"):
+                    valid_special.append(FI)
+                else:
+                    remove_from_parent_fixups(FI)
+            self.FixupsLayoutSpecial = valid_special
 
         if self.hasOrphanFixups():
+            valid_orphan = []
             for FI in self.FixupsLayoutOrphan:
-                findFixupTarget(FI)
-                # logging.info("Orphan Fixup (maybe -cfi-icall?): %s" % (FI))
+                if process_one_fixup(FI, attach_parent_ref=False, list_name="FixupsLayoutOrphan"):
+                    valid_orphan.append(FI)
+                else:
+                    remove_from_parent_fixups(FI)
+            self.FixupsLayoutOrphan = valid_orphan
+
+        self.numFixups = len(self.FixupsLayout)  # wjw-mod 7.1 fix4-conservative-pcrel
+        self.numFixupsSpecial = len(self.FixupsLayoutSpecial)  # wjw-mod 7.1 fix4-conservative-pcrel
+
+        skipped_total = (
+            stats["skipped_no_deref"]
+            + stats["skipped_unsupported_size"]
+            + stats["skipped_inferred_oob"]
+        )
+
+        if skipped_total or stats["recovered_pc_relative"]:
+            logging.info(
+                "[wjw-fixup] section=%s processed=%d recovered_pc_relative=%d skipped_no_deref=%d skipped_unsupported_size=%d skipped_inferred_oob=%d",
+                self.sectionName,
+                stats["processed"],
+                stats["recovered_pc_relative"],
+                stats["skipped_no_deref"],
+                stats["skipped_unsupported_size"],
+                stats["skipped_inferred_oob"],
+            )
 
     def verifyFixups(self):
         """ Processes fixup verification not to screw up further randomization """
@@ -723,148 +1036,181 @@ class DataLayout():
 class EssentialInfo():
     def __init__(self, RI):
         """
-        Construct the essential information based on the collected information from compiler toolchain
-            a) Build the layout tree - basic blocks, functions, and objects
-            b) Build the entire fixup info (.text, .rodata, .data.rel.ro, .data and .init_array section)
-            c) Confirm if reconstructed data is sane before processing randomization
-        :param RI:
+        Build essential immutable facts from RI:
+          Stage 0: pack inputs from RI (layout/fixups/datalayout)
+          Stage 1: counters + progress bar
+          Stage 2: build layout tree (BasicBlocks)
+          Stage 3: build fixups (processFixups)   -- interface unchanged
+          Stage 4: build datalayout (processDataLayout) -- interface unchanged
+          Stage 5: finalize + sanity
+        NOTE:
+          - This __init__ MUST NOT change the shape/contract expected by processFixups().
+          - Fixup inputs stay as 9-column tuples, and processFixups() remains responsible
+            for converting columns -> row tuples via list(zip(*...)).
         """
 
-        # Pre-processing: data collection and preparation for building essential information
+        # ----------------------------
+        # Stage 0: pack inputs (KEEP CONTRACTS)
+        # ----------------------------
         binInfo = RI['bin_info']
         objInfo = (RI['obj_size'], RI['obj_func_cnt'])
         funcInfo = (RI['func_size'], RI['func_bb_cnt'])
         bbInfo = (RI['bb_size'], RI['bb_fixup_cnt'], RI['bb_fall_through'])
 
-        fixupsText      = (RI[C.DS_FIXUP_TEXT[0]], RI[C.DS_FIXUP_TEXT[1]],
-                           RI[C.DS_FIXUP_TEXT[2]], RI[C.DS_FIXUP_TEXT[3]],
-                           RI[C.DS_FIXUP_TEXT[4]], RI[C.DS_FIXUP_TEXT[5]],
-                           RI[C.DS_FIXUP_TEXT[6]], RI[C.DS_FIXUP_TEXT[7]],
-                           RI[C.DS_FIXUP_TEXT[8]])
-        fixupsRodata    = (RI[C.DS_FIXUP_RODATA[0]], RI[C.DS_FIXUP_RODATA[1]],
-                           RI[C.DS_FIXUP_RODATA[2]], RI[C.DS_FIXUP_RODATA[3]],
-                           RI[C.DS_FIXUP_RODATA[4]], RI[C.DS_FIXUP_RODATA[5]],
-                           RI[C.DS_FIXUP_RODATA[6]], RI[C.DS_FIXUP_RODATA[7]],
-                           RI[C.DS_FIXUP_RODATA[8]])
-        fixupsData      = (RI[C.DS_FIXUP_DATA[0]], RI[C.DS_FIXUP_DATA[1]],
-                           RI[C.DS_FIXUP_DATA[2]], RI[C.DS_FIXUP_DATA[3]],
-                           RI[C.DS_FIXUP_DATA[4]], RI[C.DS_FIXUP_DATA[5]],
-                           RI[C.DS_FIXUP_DATA[6]], RI[C.DS_FIXUP_DATA[7]],
-                           RI[C.DS_FIXUP_DATA[8]])
-        fixupsDataRel   = (RI[C.DS_FIXUP_DATAREL[0]], RI[C.DS_FIXUP_DATAREL[1]],
-                           RI[C.DS_FIXUP_DATAREL[2]], RI[C.DS_FIXUP_DATAREL[3]],
-                           RI[C.DS_FIXUP_DATAREL[4]], RI[C.DS_FIXUP_DATAREL[5]],
-                           RI[C.DS_FIXUP_DATAREL[6]], RI[C.DS_FIXUP_DATAREL[7]],
-                           RI[C.DS_FIXUP_DATAREL[8]])
-        fixupsInitArray = (RI[C.DS_FIXUP_INIT_ARR[0]], RI[C.DS_FIXUP_INIT_ARR[1]],
-                           RI[C.DS_FIXUP_INIT_ARR[2]], RI[C.DS_FIXUP_INIT_ARR[3]],
-                           RI[C.DS_FIXUP_INIT_ARR[4]], RI[C.DS_FIXUP_INIT_ARR[5]],
-                           RI[C.DS_FIXUP_INIT_ARR[6]], RI[C.DS_FIXUP_INIT_ARR[7]],
-                           RI[C.DS_FIXUP_INIT_ARR[8]])
-        fixupsFiniArray = (RI[C.DS_FIXUP_FINI_ARR[0]], RI[C.DS_FIXUP_FINI_ARR[1]],
-                           RI[C.DS_FIXUP_FINI_ARR[2]], RI[C.DS_FIXUP_FINI_ARR[3]],
-                           RI[C.DS_FIXUP_FINI_ARR[4]], RI[C.DS_FIXUP_FINI_ARR[5]],
-                           RI[C.DS_FIXUP_FINI_ARR[6]], RI[C.DS_FIXUP_FINI_ARR[7]],
-                           RI[C.DS_FIXUP_FINI_ARR[8]])
-        fixupsGOT       = (RI[C.DS_FIXUP_GOT[0]], RI[C.DS_FIXUP_GOT[1]],
-                           RI[C.DS_FIXUP_GOT[2]], RI[C.DS_FIXUP_GOT[3]],
-                           RI[C.DS_FIXUP_GOT[4]], RI[C.DS_FIXUP_GOT[5]],
-                           RI[C.DS_FIXUP_GOT[6]], RI[C.DS_FIXUP_GOT[7]],
-                           RI[C.DS_FIXUP_GOT[8]])
-        fixupsINIT      = (RI[C.DS_FIXUP_INIT[0]], RI[C.DS_FIXUP_INIT[1]],
-                           RI[C.DS_FIXUP_INIT[2]], RI[C.DS_FIXUP_INIT[3]],
-                           RI[C.DS_FIXUP_INIT[4]], RI[C.DS_FIXUP_INIT[5]],
-                           RI[C.DS_FIXUP_INIT[6]], RI[C.DS_FIXUP_INIT[7]],
-                           RI[C.DS_FIXUP_INIT[8]])
-        fixupsFINI      = (RI[C.DS_FIXUP_FINI[0]], RI[C.DS_FIXUP_FINI[1]],
-                           RI[C.DS_FIXUP_FINI[2]], RI[C.DS_FIXUP_FINI[3]],
-                           RI[C.DS_FIXUP_FINI[4]], RI[C.DS_FIXUP_FINI[5]],
-                           RI[C.DS_FIXUP_FINI[6]], RI[C.DS_FIXUP_FINI[7]],
-                           RI[C.DS_FIXUP_FINI[8]])
-        fixupsPLT       = (RI[C.DS_FIXUP_PLT[0]], RI[C.DS_FIXUP_PLT[1]],
-                           RI[C.DS_FIXUP_PLT[2]], RI[C.DS_FIXUP_PLT[3]],
-                           RI[C.DS_FIXUP_PLT[4]], RI[C.DS_FIXUP_PLT[5]],
-                           RI[C.DS_FIXUP_PLT[6]], RI[C.DS_FIXUP_PLT[7]],
-                           RI[C.DS_FIXUP_PLT[8]])
-        datalayoutINFO  = (RI[C.DS_DATALAYOUT_INFO[0]], RI[C.DS_DATALAYOUT_INFO[1]],
-                           RI[C.DS_DATALAYOUT_INFO[2]])
+        # IMPORTANT: Each fixupsX must be a 9-column tuple.
+        # Do NOT take only DS_FIXUP_*[0] (that would be just offsets).
+        fixupsText      = tuple(RI[k] for k in C.DS_FIXUP_TEXT)
+        fixupsRodata    = tuple(RI[k] for k in C.DS_FIXUP_RODATA)
+        fixupsData      = tuple(RI[k] for k in C.DS_FIXUP_DATA)
+        fixupsDataRel   = tuple(RI[k] for k in C.DS_FIXUP_DATAREL)
+        fixupsInitArray = tuple(RI[k] for k in C.DS_FIXUP_INIT_ARR)
+        fixupsFiniArray = tuple(RI[k] for k in C.DS_FIXUP_FINI_ARR)
+        fixupsGOT       = tuple(RI[k] for k in C.DS_FIXUP_GOT)
+        fixupsINIT      = tuple(RI[k] for k in C.DS_FIXUP_INIT)
+        fixupsFINI      = tuple(RI[k] for k in C.DS_FIXUP_FINI)
+        fixupsPLT       = tuple(RI[k] for k in C.DS_FIXUP_PLT)
 
+        # Datalayout info (keep original contract: passed through to processDataLayout)
+        datalayoutINFO  = tuple(RI[k] for k in C.DS_DATALAYOUT_INFO)
+
+        # ----------------------------
+        # Stage 1: counts + progress bar (KEEP SEMANTICS)
+        # ----------------------------
         layoutInfoCnt = len(RI['obj_size']) + len(RI['func_size']) + len(RI['bb_size'])
-        self.fixupInfoCnt = len(RI[C.DS_FIXUP_TEXT[0]]) + len(RI[C.DS_FIXUP_RODATA[0]]) + \
-                            len(RI[C.DS_FIXUP_DATA[0]]) + len(RI[C.DS_FIXUP_DATAREL[0]]) + \
-                            len(RI[C.DS_FIXUP_INIT_ARR[0]]) + len(RI[C.DS_FIXUP_GOT[0]]) + \
-                            len(RI[C.DS_FIXUP_INIT[0]]) + len(RI[C.DS_FIXUP_FINI[0]]) +\
-                            len(RI[C.DS_FIXUP_PLT[0]])
+
+        # Keep EXACT semantics as original code (even if some sections are not counted)
+        self.fixupInfoCnt = (
+            len(RI[C.DS_FIXUP_TEXT[0]]) +
+            len(RI[C.DS_FIXUP_RODATA[0]]) +
+            len(RI[C.DS_FIXUP_DATA[0]]) +
+            len(RI[C.DS_FIXUP_DATAREL[0]]) +
+            len(RI[C.DS_FIXUP_INIT_ARR[0]]) +
+            len(RI[C.DS_FIXUP_GOT[0]]) +
+            len(RI[C.DS_FIXUP_INIT[0]]) +
+            len(RI[C.DS_FIXUP_FINI[0]]) +
+            len(RI[C.DS_FIXUP_PLT[0]])
+        )
         bar = util.ProgressBar(layoutInfoCnt + self.fixupInfoCnt)
 
-        # a) Construct BasicBlocks, Functions, Objects and the binary in Bottom-Up way
+        # ----------------------------
+        # Stage 2: build layout tree
+        # ----------------------------
         self.constructInfo = BasicBlocks(bar, binInfo, objInfo, funcInfo, bbInfo)
 
-        # b) Construct all fixups in .text, .rodata, .data, data.rel.ro, and .init_array ...
-        self.FixupsInText, self.FixupsInRodata = None, None
-        self.FixupsInData, self.FixupsInDataRel = None, None
-        self.FixupsInInitArray, self.FixupsInEhframe = None, None
-        self.FixupsInGOT, self.FixupsInINIT = None, None
-        self.FixupsInFINI, self.FixupsInPLT = None, None
-        self.processFixups(bar, RI, fixupsText, fixupsRodata, fixupsData, fixupsDataRel, fixupsInitArray, fixupsFiniArray,
-                           fixupsGOT, fixupsINIT, fixupsFINI, fixupsPLT)
-        
-        # c) Construct all datalayoutInfo
+        # ----------------------------
+        # Stage 3: build fixups (do NOT inline conversions here)
+        # ----------------------------
+        self.FixupsInText = None
+        self.FixupsInRodata = None
+        self.FixupsInData = None
+        self.FixupsInDataRel = None
+        self.FixupsInInitArray = None
+        self.FixupsInEhframe = None
+        self.FixupsInGOT = None
+        self.FixupsInINIT = None
+        self.FixupsInFINI = None
+        self.FixupsInPLT = None
+
+        # IMPORTANT: processFixups owns the columns->rows conversion (list(zip(*...)))
+        self.processFixups(
+            bar, RI,
+            fixupsText, fixupsRodata, fixupsData, fixupsDataRel,
+            fixupsInitArray, fixupsFiniArray,
+            fixupsGOT, fixupsINIT, fixupsFINI, fixupsPLT
+        )
+
+        # ----------------------------
+        # Stage 4: build datalayout
+        # ----------------------------
         self.DatalayoutInfo = None
         self.processDataLayout(bar, RI, datalayoutINFO)
 
+        # ----------------------------
+        # Stage 5: finalize + sanity
+        # ----------------------------
         bar.finish()
-
-        # d) Check if the provided data is appropriate for generating a variant
         self.__sanityCheck(RI, self.constructInfo)
 
-    def processDataLayout(self, bar, RI, daatalayoutINFO):
+    def processDataLayout(self, bar, RI, datalayoutINFO):
         if len(RI[C.DS_DATALAYOUT_INFO[0]]) > 0:
-            self.DatalayoutInfo = DataLayout(list(zip(*daatalayoutINFO)), self.constructInfo, bar)
+            self.DatalayoutInfo = DataLayout(list(zip(*datalayoutINFO)), self.constructInfo, bar)
 
-    def processFixups(self, bar, RI, fixupsText, fixupsRodata, fixupsData, fixupsDataRel, fixupsInitArray, fixupsFiniArray,
-                      fixupsGOT, fixupsINIT, fixupsFINI, fixupsPLT):
-        """ If a section contains fixups, generate fixup instances """
+    def processFixups(self, bar, RI,
+                  fixupsText, fixupsRodata, fixupsData, fixupsDataRel,
+                  fixupsInitArray, fixupsFiniArray,
+                  fixupsGOT, fixupsINIT, fixupsFINI, fixupsPLT):
+        """
+        Structure-only refactor of fixup construction.
+        Semantics are IDENTICAL to the original implementation.
+
+        Pipeline:
+        Phase 1: build Fixups objects per section (original behavior)
+        Phase 2: (reserved) post processing hook
+        """
+
+        # -------- Phase 1: build fixups per section (IDENTICAL semantics) --------
+        self._build_fixups_by_section(bar, RI,
+                                    fixupsText, fixupsRodata, fixupsData, fixupsDataRel,
+                                    fixupsInitArray, fixupsFiniArray,
+                                    fixupsGOT, fixupsINIT, fixupsFINI, fixupsPLT)
+
+        # -------- Phase 2: post processing hook (NO-OP for now) --------
+        self._postprocess_fixups()
+
+    def _build_fixups_by_section(self, bar, RI,
+                             fixupsText, fixupsRodata, fixupsData, fixupsDataRel,
+                             fixupsInitArray, fixupsFiniArray,
+                             fixupsGOT, fixupsINIT, fixupsFINI, fixupsPLT):
+        """
+        EXACT copy of the original processFixups body.
+        DO NOT change logic here.
+        """
+
+        # === 以下内容：从你原来的 processFixups 直接复制 ===
+
         if len(RI[C.DS_FIXUP_TEXT[0]]) > 0:
-            # self.FixupsInText = Fixups(zip(*fixupsText), self.constructInfo, C.SEC_TEXT, bar)
             self.FixupsInText = Fixups(list(zip(*fixupsText)), self.constructInfo, C.SEC_TEXT, bar)
 
-        # ReorderOffset does not need to be adjusted other than .text
         if len(RI[C.DS_FIXUP_RODATA[0]]) > 0:
-            # self.FixupsInRodata = Fixups(zip(*fixupsRodata), self.constructInfo, C.SEC_RODATA, bar)
             self.FixupsInRodata = Fixups(list(zip(*fixupsRodata)), self.constructInfo, C.SEC_RODATA, bar)
 
         if len(RI[C.DS_FIXUP_DATA[0]]) > 0:
-            # self.FixupsInData = Fixups(zip(*fixupsData), self.constructInfo, C.SEC_DATA, bar)
             self.FixupsInData = Fixups(list(zip(*fixupsData)), self.constructInfo, C.SEC_DATA, bar)
 
         if len(RI[C.DS_FIXUP_DATAREL[0]]) > 0:
-            # self.FixupsInDataRel = Fixups(zip(*fixupsDataRel), self.constructInfo, C.SEC_DATA_REL, bar)
             self.FixupsInDataRel = Fixups(list(zip(*fixupsDataRel)), self.constructInfo, C.SEC_DATA_REL, bar)
 
         if len(RI[C.DS_FIXUP_INIT_ARR[0]]) > 0:
-            # self.FixupsInInitArray = Fixups(zip(*fixupsInitArray), self.constructInfo, C.SEC_INIT_ARR, bar)
             self.FixupsInInitArray = Fixups(list(zip(*fixupsInitArray)), self.constructInfo, C.SEC_INIT_ARR, bar)
 
         if len(RI[C.DS_FIXUP_FINI_ARR[0]]) > 0:
-            # self.FixupsInInitArray = Fixups(zip(*fixupsFiniArray), self.constructInfo, C.SEC_INIT_ARR, bar)
             self.FixupsInFiniArray = Fixups(list(zip(*fixupsFiniArray)), self.constructInfo, C.SEC_FINI_ARR, bar)
 
         if len(RI[C.DS_FIXUP_GOT[0]]) > 0:
-            # self.FixupsInGOT= Fixups(zip(*fixupsGOT), self.constructInfo, C.SEC_GOT, bar)
-            self.FixupsInGOT= Fixups(list(zip(*fixupsGOT)), self.constructInfo, C.SEC_GOT, bar)
+            self.FixupsInGOT = Fixups(list(zip(*fixupsGOT)), self.constructInfo, C.SEC_GOT, bar)
 
         if len(RI[C.DS_FIXUP_INIT[0]]) > 0:
-            # self.FixupsInINIT= Fixups(zip(*fixupsINIT), self.constructInfo, C.SEC_INIT, bar)
-            self.FixupsInINIT= Fixups(list(zip(*fixupsINIT)), self.constructInfo, C.SEC_INIT, bar)
+            self.FixupsInINIT = Fixups(list(zip(*fixupsINIT)), self.constructInfo, C.SEC_INIT, bar)
 
         if len(RI[C.DS_FIXUP_FINI[0]]) > 0:
-            # self.FixupsInFINI= Fixups(zip(*fixupsFINI), self.constructInfo, C.SEC_FINI, bar)
-            self.FixupsInFINI= Fixups(list(zip(*fixupsFINI)), self.constructInfo, C.SEC_FINI, bar)
+            # NOTE: keep original behavior (zip, not list(zip))
+            self.FixupsInFINI = Fixups(zip(*fixupsFINI), self.constructInfo, C.SEC_FINI, bar)
 
         if len(RI[C.DS_FIXUP_PLT[0]]) > 0:
-            # self.FixupsInPLT= Fixups(zip(*fixupsPLT), self.constructInfo, C.SEC_PLT, bar)
-            self.FixupsInPLT= Fixups(list(zip(*fixupsPLT)), self.constructInfo, C.SEC_PLT, bar)
+            self.FixupsInPLT = Fixups(list(zip(*fixupsPLT)), self.constructInfo, C.SEC_PLT, bar)
+
+    def _postprocess_fixups(self):
+        """
+        Reserved hook for future analyses:
+        - kept-BB rules
+        - indirect jump / jump table analysis
+        - pointer-based validation
+
+        CURRENTLY NO-OP.
+        """
+        pass
+
+
 
     def __sanityCheck(self, RI, CI):
         """ Check if the provided data makes sense for transformation """

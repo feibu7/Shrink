@@ -41,6 +41,7 @@ MCObjectStreamer::MCObjectStreamer(MCContext &Context,
   Assembler->FixupsData = &(this->FixupsData);
   Assembler->FixupsDataRel = &(this->FixupsDataRel);
   Assembler->FixupsInitArray = &(this->FixupsInitArray);
+  Assembler->FixupsFiniArray = &(this->FixupsFiniArray);
   Assembler->FixupsRodata = &(this->FixupsRodata);
   Assembler->FixupsText = &(this->FixupsText);
   Assembler->JumpTableTargets = &(this->JumpTableTargets);

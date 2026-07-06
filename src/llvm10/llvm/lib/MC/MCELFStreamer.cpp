@@ -508,16 +508,16 @@ void MCELFStreamer::finalizeCGProfile() {
 /// xie: Called by EmitInstToFragment() and EmitInstToData() when processing entity instructions.
 void inline MCELFStreamer::checkBlockMark(const MCInst &Inst, MCFragment* frag, uint64_t offset){
 
-  if(this->isConditionIns){
-    this->isConditionIns = false;
-    // wjw-add to record the condition instruction offset, based on the bbl;
-    // TODO: how to map CI with its BB, and where it point to
-    MCSectionELF* sec = static_cast<MCSectionELF*>(frag->getParent());
-    sec->secLayout->bblListHead->ciOffset = offset;
+  // if(this->isConditionIns){
+  //   this->isConditionIns = false;
+  //   // wjw-add to record the condition instruction offset, based on the bbl;
+  //   // TODO: how to map CI with its BB, and where it point to
+  //   MCSectionELF* sec = static_cast<MCSectionELF*>(frag->getParent());
+  //   sec->secLayout->bblListHead->ciOffset = offset;
 
-  } else{
-    this->conditionInsCount = offset;
-  }
+  // } else{
+  //   this->conditionInsCount = offset;
+  // }
 
   if (this->isFirstInstrInBBL){
     this->isFirstInstrInBBL = false;

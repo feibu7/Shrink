@@ -129,6 +129,7 @@ class Fixup():
     def __init__(self):
         self.idx = -1
         self.offset = 0x0
+        self.parent = None
 
         self.type_bits = 0
         self.base_bbl_sym = 0

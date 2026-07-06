@@ -1,6 +1,11 @@
-import os, time
+# coding=utf-8
+
+import os
+import time
+import json
 import logging
 import optparse
+
 import shrinkEngine
 import binaryBuilder
 import shuffleInfoReader
@@ -9,138 +14,219 @@ import constants as C
 import report
 
 
-def transformBinaryImpl(target_path, opts, metaData, granularity, R, hasRandSection=False, showlevel=1, output_path=None, ranges=None):
-    """
-    
-    """
-    startTime = time.time()
+# ----------------------------
+# Range helper
+# ----------------------------
 
-    #read the metadata from the .rand section in a given binary
-    shrinkInfoData = shuffleInfoReader.read(metaData, hasRandSection)
-    target = os.path.dirname(target_path) + os.sep + target_path.split(os.sep)[-1]
+def load_ranges_from_json(json_path):
+    """
+    Load deletion ranges emitted by deletionAnalysis.py.
+
+    Expected format:
+    {
+      "ranges": [
+        {
+          "start": "0x400560",
+          "end": "0x4005d0",
+          "size": "0x70"
+        }
+      ]
+    }
+
+    Return:
+      [(0x400560, 0x4005d0), ...]
+    """
+    with open(json_path, "r") as f:
+        data = json.load(f)
+
+    ranges = []
+
+    for item in data.get("ranges", []):
+        start = int(item["start"], 0)
+        end = int(item["end"], 0)
+
+        if end <= start:
+            raise ValueError(
+                "Invalid delete range: [0x%x, 0x%x)" % (start, end)
+            )
+
+        ranges.append((start, end))
+
+    ranges.sort(key=lambda x: x[0])
+
+    logging.info("Loaded %d delete ranges from %s", len(ranges), json_path)
+    for s, e in ranges:
+        logging.info("Delete range: [0x%x, 0x%x) size=0x%x", s, e, e - s)
+
+    return ranges
+
+
+# ----------------------------
+# Core pipeline (library-style)
+# ----------------------------
+
+def run_shrink_pipeline(
+    target_path,
+    opts,
+    report_obj,
+    granularity,
+    showlevel=1,
+    output_path=None,
+    ranges=None,
+    hasRandSection=False,
+):
+    """
+    Run the shrink pipeline on a single binary.
+    This function contains NO CLI logic.
+    """
+    start_time = time.time()
+
+    if ranges is None:
+        ranges = []
+
+    # Read metadata
+    shrinkInfoData = shuffleInfoReader.read(target_path, hasRandSection)
+    target = os.path.abspath(target_path)
     shrinkInfoData['bin_info']['bin_path'] = target
-    
-    R.target = target
-    R.granularity = granularity
 
-    # Main transformation process
+    report_obj.target = target
+    report_obj.granularity = granularity
+
     logging.info("Building up the layout...")
-    RE = shrinkEngine.ShrinkCore(shrinkInfoData, R)   
+    engine = shrinkEngine.ShrinkCore(shrinkInfoData, report_obj)
 
-     # Set the granularity (randomization level): function = 0, basic block = 1
     level = '@FUN' if granularity == 0 else '@BBL'
-    logging.info("Performing reordering (%s)...", level)
+    logging.info("Performing transformation (%s)...", level)
 
     showLayout, showRandLayout, showFixups, isSymbolUpdate = opts
+
     if showLayout:
-        RE.show(showlevel)
+        engine.show(showlevel)
 
-    RE.deleteTransformation(granularity, ranges)
-
-    # RE.performTransformation(granularity)    
+    engine.deleteTransformation(granularity, ranges)
 
     if showRandLayout:
-        RE.showRandLayout()
+        engine.showRandLayout()
+
     if showFixups:
-        if RE.FixupsInText:      RE.FixupsInText.show()
-        if RE.FixupsInRodata:    RE.FixupsInRodata.show()
-        if RE.FixupsInData:      RE.FixupsInData.show()
-        if RE.FixupsInDataRel:   RE.FixupsInDataRel.show()
-        if RE.FixupsInInitArray: RE.FixupsInInitArray.show()  
+        if engine.FixupsInText:
+            engine.FixupsInText.show()
+        if engine.FixupsInRodata:
+            engine.FixupsInRodata.show()
+        if engine.FixupsInData:
+            engine.FixupsInData.show()
+        if engine.FixupsInDataRel:
+            engine.FixupsInDataRel.show()
+        if engine.FixupsInInitArray:
+            engine.FixupsInInitArray.show()
 
-    # Rewriting Binary
-    logging.info("Instrumenting the binary...")
-    BB = binaryBuilder.BinaryBuilder(RE, hasRandSection)
-    BB.checkOrigLayout()
-    oldBin = shrinkInfoData['bin_info']['bin_path']
-    newBin = oldBin + C.NEWBIN_POSTFIX
-    BB.instrumentBin(oldBin, newBin, isSymbolUpdate, ranges)
+    logging.info("Rewriting the binary...")
+    builder = binaryBuilder.BinaryBuilder(engine, hasRandSection)
+    builder.checkOrigLayout()
 
-    endTime = time.time()
-    R.elapsedTime = endTime - startTime
-    # R.showSummary()
-    # R.showEntropy()
-    logging.info("Total elapsed time: %s", util._show_elapsed(startTime, endTime))  
+    old_bin = shrinkInfoData['bin_info']['bin_path']
+    new_bin = output_path or (old_bin + C.NEWBIN_POSTFIX)
 
-# def transformBinary(target, opts, R, granularity=0, showlevel=1):
-def transformBinary(target, opts, R, showlevel=1, output_path=None, ranges=None):
-    """
-    Trigger binary instrumentation
-    """
-    shuffleInfoBin = target
-    # dumpRandSecCmd = ' '.join([C.OBJCOPY, C.OBJCOPY_DUMPSEC,
-    #                            C.RAND_SECTION + '=' + C.METADATA_PATH, target, C.NULL])
-    # os.system(dumpRandSecCmd)
+    builder.instrumentBin(old_bin, new_bin, isSymbolUpdate, ranges)
 
-    if os.path.exists(shuffleInfoBin):
-        # transformBinaryImpl(target, opts, shuffleInfoBin, granularity, R, hasRandSection=False, showlevel=showlevel)
-        transformBinaryImpl(target, opts, shuffleInfoBin, granularity, R, hasRandSection=False, showlevel=showlevel, output_path=output_path, ranges=ranges)
-    # elif os.path.exists(C.METADATA_PATH):
-    #     transformBinaryImpl(target, opts, C.METADATA_PATH, granularity, R, hasRandSection=True, showlevel=showlevel)
-    else:
-        logging.info("[No metadata] check out either a .rand section or a separate metadata file (*.shuffle.bin)")
+    end_time = time.time()
+    report_obj.elapsedTime = end_time - start_time
+    logging.info("Total elapsed time: %s",
+                 util._show_elapsed(start_time, end_time))
+
+    return new_bin
 
 
-def isValidArgs(args):
-    """ Check if arguments are valid to proceed """
+# ----------------------------
+# CLI helpers
+# ----------------------------
+
+def isValidArgs(args, parser):
     if len(args) == 0:
         parser.error("No input file")
         return False
     if len(args) > 1:
-        parser.error("More than one input files")
+        parser.error("More than one input file")
         return False
-
-    input = args[0]
-    if not os.path.exists(input):
-        print ("The target file [%s] has not been found!", input)
+    if not os.path.exists(args[0]):
+        logging.error("Input file not found: %s", args[0])
         return False
-
     return True
 
+
+def setup_logging(fp, debug):
+    logPath = fp + C.LOG_POSTFIX
+    if os.path.exists(logPath):
+        os.remove(logPath)
+
+    level = logging.DEBUG if debug else logging.INFO
+    logging.basicConfig(filename=logPath, level=level)
+
+    rootLogger = logging.getLogger()
+    consoleHandler = logging.StreamHandler()
+    consoleHandler.setFormatter(util.ColorFormatter())
+    rootLogger.addHandler(consoleHandler)
+
+    return logPath
+
+
+# ----------------------------
+# Entry point
+# ----------------------------
+
 if __name__ == '__main__':
-    """
-    
-    """
     print(C.SHRINKER_LOGO)
+
     usage = "Usage: %prog [options] <ELF_FilePath>"
     parser = optparse.OptionParser(usage=usage, version=C.VERSION)
 
     parser.add_option("-o", "--output", dest="output", default=None,
-                  help="Output binary path (default: <input>.shrunk)")
-    parser.add_option("-g", "--debug", dest="debug", action="store_true", default=False,
-                      help="Debugging mode for reordering engine")
-    
+                      help="Output binary path (default: <input>.shrunk)")
+
+    parser.add_option("-g", "--debug", dest="debug",
+                      action="store_true", default=False,
+                      help="Debugging mode")
+
+    parser.add_option("--delete-ranges-json", dest="deleteRangesJson",
+                      default=None,
+                      help="JSON file emitted by deletionAnalysis.py --emit-ranges")
+
     (options, args) = parser.parse_args()
-    granularity = 1 if options.output else 0
 
-    if isValidArgs(args):
-        fp = args[0]
-        opts = (False, False, False, options.debug)   # layout/randlayout/fixups/symbol 全关
-        # opts = (options.layout, options.randlayout, options.fixups, options.symbol)
+    if not isValidArgs(args, parser):
+        exit(1)
 
-        out = options.output or (fp + ".shrunk")
+    fp = args[0]
+    logPath = setup_logging(fp, options.debug)
 
-        ranges = [(4195680, 4195712)]
+    # Load ranges from deletionAnalysis output.
+    if options.deleteRangesJson:
+        ranges = load_ranges_from_json(options.deleteRangesJson)
+    else:
+        # No hard-coded range now.
+        ranges = []
 
-        logPath= fp + C.LOG_POSTFIX
-        if os.path.exists(logPath):
-            os.remove(logPath)
+    # Use BBL granularity when deleting explicit ranges.
+    # Keep original behavior otherwise.
+    if ranges:
+        granularity = 1
+    else:
+        granularity = 1 if options.output else 0
 
-        if options.debug:
-            logging.basicConfig(filename=logPath, level=logging.DEBUG)
-        else:
-            logging.basicConfig(filename=logPath, level=logging.INFO)
+    opts = (False, False, False, options.debug)
 
-        rootLogger = logging.getLogger()
-        consoleHandler = logging.StreamHandler()
-        consoleHandler.setFormatter(util.ColorFormatter())
-        rootLogger.addHandler(consoleHandler)
+    report_obj = report.Report()
 
-        # showlevel   [1:obj, 2:fun, 3:bbl, 4:fixup]
-        # granularity [0:fun, 2:bbl]
-        R = report.Report()
+    new_bin = run_shrink_pipeline(
+        target_path=fp,
+        opts=opts,
+        report_obj=report_obj,
+        granularity=granularity,
+        showlevel=4,
+        output_path=options.output,
+        ranges=ranges,
+        hasRandSection=False,
+    )
 
-        # wjw-change 开始修改这部分逻辑
-        transformBinary(fp, opts, R, showlevel=4, output_path=out, ranges=ranges)
-        # transformBinary(fp, opts, R, granularity=granularity, showlevel=4) 
-        logging.info("Success!! The log has been saved to %s", logPath)    
+    logging.info("Success! Output binary saved to %s", new_bin)
+    logging.info("Success! Log saved to %s", logPath)

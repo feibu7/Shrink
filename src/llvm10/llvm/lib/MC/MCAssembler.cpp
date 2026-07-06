@@ -1114,7 +1114,7 @@ void MCAssembler::layout(MCAsmLayout &Layout) {
             type |= isNewDataSection<<5;
             this->FixupsData->push_back(std::make_tuple(offset, derefSize, type, base_bbl_sym, target_bbl_sym, &Sec, baseSection, targetSection, add, symA, symB));
 
-          } else if (!strcmp(secNameChar, ".init_array") || !strcmp(secNameChar, ".fini_array") || !strcmp(secNameChar, ".preinit_array")) {
+          } else if (!strcmp(secNameChar, ".init_array") || !strcmp(secNameChar, ".preinit_array")) { // wjw-mod 
             if (firstFixupInSec) {
               isNewInitSection = true;
               firstFixupInSec = false;
@@ -1123,6 +1123,15 @@ void MCAssembler::layout(MCAsmLayout &Layout) {
 
             type |= isNewInitSection<<5;
             this->FixupsInitArray->push_back(std::make_tuple(offset, derefSize, type, base_bbl_sym, target_bbl_sym, &Sec, baseSection, targetSection, add, symA, symB));
+          } else if (!strcmp(secNameChar, ".fini_array") || !strcmp(secNameChar, ".prefini_array")) { // wjw-add 
+            if (firstFixupInSec) {
+              isNewInitSection = true;
+              firstFixupInSec = false;
+            } else
+              isNewInitSection = false;
+
+            type |= isNewInitSection<<5;
+            this->FixupsFiniArray->push_back(std::make_tuple(offset, derefSize, type, base_bbl_sym, target_bbl_sym, &Sec, baseSection, targetSection, add, symA, symB));
           }
         }
       }

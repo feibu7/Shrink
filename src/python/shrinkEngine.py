@@ -3,6 +3,7 @@ import random
 import constants as C
 from shrinkInfo import EssentialInfo
 from functools import reduce
+from bisect import bisect_right  # wjw-add 6.26
 import util
 
 class ShrinkCore(EssentialInfo):
@@ -239,31 +240,367 @@ class ShrinkCore(EssentialInfo):
     def _isInText(self, va: int) -> bool:
         return self.EP.getSectionByVA(va) == C.SEC_TEXT
     
-    def _findBBByAddr_linear(self, addr):
+    # def _findBBByAddr_linear(self, addr):  # wjw-mod 6.26
+    #     """
+    #     线性找 addr 属于哪个BB（addr 落在 [BB.VA, BB.VA+BB.size)）
+    #     先跑通流程，后续可优化二分。
+    #     """
+    #     for bb in self.getBasicBlocks():
+    #         if bb.VA <= addr < bb.VA + bb.size:
+    #             return bb
+    #     return None
+
+    def _findBBByAddr_slow(self, addr):  # wjw-add 6.26
         """
-        线性找 addr 属于哪个BB（addr 落在 [BB.VA, BB.VA+BB.size)）
-        先跑通流程，后续可优化二分。
+        原始线性查找版本，作为二分索引异常时的 fallback。
+
+        语义保持原始逻辑：返回第一个满足
+            BB.VA <= addr < BB.VA + BB.size
+        的 basic block。
         """
         for bb in self.getBasicBlocks():
             if bb.VA <= addr < bb.VA + bb.size:
                 return bb
         return None
-    
-    def _removed_bytes_before(self, addr, ranges):
+
+    def _buildBBAddrIndex(self):  # wjw-add 6.26
         """
-        ranges: 已经 merge 并按 start 排序的 [(s,e), ...]，半开区间 [s,e)
-        返回：所有满足 e <= addr 的区间长度之和 +（如果 addr 落在某个区间内，则报错/标记）
+        为 basic block 地址查询建立一次性二分索引。
+
+        正确性约束：
+        1. BB 区间使用半开区间 [BB.VA, BB.VA + BB.size)。
+        2. 零长度 BB 不包含任何地址，跳过索引，但不会改变原始计数/布局。
+        3. 如果发现 BB 区间重叠，则回退到原始线性查找，避免改变
+           “第一个命中 BB” 的原始语义。
         """
-        removed = 0
+        cached = getattr(self, "_bb_addr_index", None)
+        if cached is not None:
+            return cached
+
+        intervals = []
+        for order, bb in enumerate(self.getBasicBlocks()):
+            start = bb.VA
+            end = bb.VA + bb.size
+            if bb.size <= 0:
+                continue
+            intervals.append((start, end, order, bb))
+
+        if not intervals:
+            self._bb_addr_index = ("binary", [], [], [])
+            return self._bb_addr_index
+
+        intervals.sort(key=lambda x: (x[0], x[1], x[2]))
+
+        for i in range(len(intervals) - 1):
+            cur_s, cur_e, _, cur_bb = intervals[i]
+            next_s, next_e, _, next_bb = intervals[i + 1]
+            if cur_e > next_s:
+                logging.warning(
+                    "[shrink] overlapping BB intervals detected: "
+                    "BB#%d [0x%x,0x%x) overlaps BB#%d [0x%x,0x%x); fallback to linear lookup",
+                    cur_bb.idx, cur_s, cur_e,
+                    next_bb.idx, next_s, next_e,
+                )
+                self._bb_addr_index = ("linear", None, None, None)
+                return self._bb_addr_index
+
+        starts = [x[0] for x in intervals]
+        ends = [x[1] for x in intervals]
+        bbs = [x[3] for x in intervals]
+
+        self._bb_addr_index = ("binary", starts, ends, bbs)
+        return self._bb_addr_index
+
+    def _findBBByAddr_linear(self, addr):  # wjw-mod 6.26
+        """
+        保留原函数名，内部改为 cached binary search。
+
+        语义保持原始逻辑：
+            查找 addr 所属 BB，区间为 [BB.VA, BB.VA + BB.size)。
+
+        如果检测到 BB 区间重叠，则自动回退到原始线性查找。
+        """
+        mode, starts, ends, bbs = self._buildBBAddrIndex()
+
+        if mode == "linear":
+            return self._findBBByAddr_slow(addr)
+
+        if not starts:
+            return None
+
+        idx = bisect_right(starts, addr) - 1
+        if idx < 0 or idx >= len(bbs):
+            return None
+
+        if starts[idx] <= addr < ends[idx]:
+            return bbs[idx]
+
+        return None
+
+    def _mergeDeleteRanges(self, ranges):  # wjw-add 6.26
+        """
+        规范化删除区间：
+        - 丢弃空区间；
+        - 按 start 排序；
+        - 合并 overlap/touch 区间；
+        - 保持半开区间语义 [start, end)。
+        """
+        if not ranges:
+            return []
+
+        cleaned = []
         for s, e in ranges:
-            if addr >= e:
-                removed += (e - s)
-            elif addr <= s:
-                break
+            if s is None or e is None:
+                continue
+            s = int(s)
+            e = int(e)
+            if e <= s:
+                continue
+            cleaned.append((s, e))
+
+        if not cleaned:
+            return []
+
+        cleaned.sort(key=lambda x: x[0])
+
+        merged = []
+        for s, e in cleaned:
+            if not merged:
+                merged.append([s, e])
+                continue
+
+            ps, pe = merged[-1]
+            if s <= pe:
+                merged[-1][1] = max(pe, e)
             else:
-                # addr 落在被删区间里：新二进制里不存在这个地址
-                return None
-        return removed
+                merged.append([s, e])
+
+        return [(s, e) for s, e in merged]
+
+    # ------------------------------------------------------------
+    # Original _buildRangeShiftIndex kept for reference.  # wjw-mod 7.1 fix2
+    # ------------------------------------------------------------
+#     def _buildRangeShiftIndex(self, ranges):  # wjw-add 6.26  # wjw-mod 7.1 fix2 original kept commented
+#         """
+#         为 _removed_bytes_before 建立 prefix-sum 索引。
+#
+#         返回：
+#             starts: 删除区间起点数组
+#             ends  : 删除区间终点数组
+#             prefix: prefix[i] 表示前 i 个删除区间的总删除字节数
+#         """
+#         key = tuple((int(s), int(e)) for s, e in (ranges or []))
+#
+#         cached_key = getattr(self, "_range_shift_index_key", None)
+#         cached_val = getattr(self, "_range_shift_index_val", None)
+#         if cached_key == key and cached_val is not None:
+#             return cached_val
+#
+#         merged = self._mergeDeleteRanges(ranges)
+#
+#         starts = [s for s, _ in merged]
+#         ends = [e for _, e in merged]
+#
+#         prefix = [0]
+#         total = 0
+#         for s, e in merged:
+#             total += e - s
+#             prefix.append(total)
+#
+#         self._range_shift_index_key = key
+#         self._range_shift_index_val = (starts, ends, prefix)
+#         return self._range_shift_index_val
+#
+#     # def _removed_bytes_before(self, addr, ranges):  # wjw-mod 6.26
+#     #     """
+#     #     ranges: 已经 merge 并按 start 排序的 [(s,e), ...]，半开区间 [s,e)
+#     #     返回：所有满足 e <= addr 的区间长度之和 +（如果 addr 落在某个区间内，则报错/标记）
+#     #     """
+#     #     removed = 0
+#     #     for s, e in ranges:
+#     #         if addr >= e:
+#     #             removed += (e - s)
+#     #         elif addr <= s:
+#     #             break
+#     #         else:
+#     #             # addr 落在被删区间里：新二进制里不存在这个地址
+#     #             return None
+#     #     return removed
+#
+
+    # ------------------------------------------------------------
+    # Original _buildRangeShiftIndex kept for reference.  # wjw-mod 7.1 fix3-safe
+    # ------------------------------------------------------------
+#     def _buildRangeShiftIndex(self, ranges):  # wjw-mod 7.1 fix2  # wjw-mod 7.1 fix3-safe original kept commented
+#         """
+#         为 _removed_bytes_before 建立 prefix-sum 索引。
+#
+#         fix2:
+#         - 原 6.26 版本每次调用都会执行：
+#               tuple((int(s), int(e)) for s, e in ranges)
+#           这会在每个 fixup 更新时都 O(n) 扫描全部 ranges。
+#         - nmap/pdftohtml 这类 fixup 很多的程序会在这里表现为“卡住”。
+#         - 新版本按 ranges 对象 id + 长度 + 首尾元素做轻量 cache key，
+#           同一个 ranges 对象只 merge/build 一次，后续 O(1) 命中缓存。
+#
+#         注意：delete ranges 在 shrink 流程中生成后不应原地修改。
+#         如果未来存在原地修改同一 list 内容的逻辑，应在修改后清空
+#         _range_shift_index_key / _range_shift_index_val。
+#
+#         返回：
+#             starts: 删除区间起点数组
+#             ends  : 删除区间终点数组
+#             prefix: prefix[i] 表示前 i 个删除区间的总删除字节数
+#         """
+#         if not ranges:
+#             cached_key = getattr(self, "_range_shift_index_key", None)
+#             cached_val = getattr(self, "_range_shift_index_val", None)
+#             key = ("empty", 0)
+#             if cached_key == key and cached_val is not None:
+#                 return cached_val
+#
+#             self._range_shift_index_key = key
+#             self._range_shift_index_val = ([], [], [0])
+#             return self._range_shift_index_val
+#
+#         # ranges 正常情况下是 list[tuple[int,int]]。
+#         # 若传入的是 generator / iterator，则先物化，避免后续重复遍历出错。  # wjw-add 7.1 fix2
+#         if not hasattr(ranges, "__len__") or not hasattr(ranges, "__getitem__"):
+#             ranges = list(ranges)
+#
+#         rlen = len(ranges)
+#
+#         if rlen == 0:
+#             key = ("empty", 0)
+#         else:
+#             first_s, first_e = ranges[0]
+#             last_s, last_e = ranges[-1]
+#             key = (
+#                 id(ranges),
+#                 rlen,
+#                 int(first_s),
+#                 int(first_e),
+#                 int(last_s),
+#                 int(last_e),
+#             )
+#
+#         cached_key = getattr(self, "_range_shift_index_key", None)
+#         cached_val = getattr(self, "_range_shift_index_val", None)
+#         if cached_key == key and cached_val is not None:
+#             return cached_val
+#
+#         merged = self._mergeDeleteRanges(ranges)
+#
+#         starts = [s for s, _ in merged]
+#         ends = [e for _, e in merged]
+#
+#         prefix = [0]
+#         total = 0
+#         for s, e in merged:
+#             total += e - s
+#             prefix.append(total)
+#
+#         self._range_shift_index_key = key
+#         self._range_shift_index_val = (starts, ends, prefix)
+#         return self._range_shift_index_val
+#
+
+    def _buildRangeShiftIndex(self, ranges):  # wjw-mod 7.1 fix3-safe
+        """
+        为 _removed_bytes_before 建立 prefix-sum 索引。
+
+        fix3-safe:
+        - 不再使用“每次调用都 tuple 全量 ranges”的方式，避免 nmap/pdftohtml
+          在大量 fixup 下反复 O(n) 构造 cache key。
+        - 也不使用“只看 id/len/首尾”的弱校验作为唯一正确性依据，避免 ranges
+          原地修改时误命中旧 cache，影响其他 benchmark 的正确性。
+        - 正常 deleteTransformation 路径会先调用 _prepareRangeShiftIndexForDelete()，
+          将 ranges 规范化成新的 merged list，并绑定为当前 active ranges。
+          后续 _removed_bytes_before() 对同一个 active ranges 对象是 O(1) 命中。
+        - 若未来有其他路径直接调用 _removed_bytes_before(addr, ranges)，本函数仍会
+          安全地重新 merge/build，只是该 fallback 路径不追求极限性能。
+        """
+        if ranges is None:
+            ranges = []
+
+        active_obj = getattr(self, "_range_shift_index_active_obj", None)
+        active_val = getattr(self, "_range_shift_index_val", None)
+
+        if active_obj is ranges and active_val is not None:
+            return active_val
+
+        # Fallback path: correctness first.
+        # 这里不做弱 key 复用，避免 ranges 被原地修改后误用旧索引。  # wjw-mod 7.1 fix3-safe
+        merged = self._mergeDeleteRanges(ranges)
+
+        starts = [s for s, _ in merged]
+        ends = [e for _, e in merged]
+
+        prefix = [0]
+        total = 0
+        for s, e in merged:
+            total += e - s
+            prefix.append(total)
+
+        val = (starts, ends, prefix)
+
+        # 只有当 ranges 是当前准备好的 active ranges 时才写入 active cache。
+        # 对 fallback ranges 不缓存，避免跨调用污染。  # wjw-mod 7.1 fix3-safe
+        self._range_shift_index_active_obj = merged
+        self._range_shift_index_val = val
+        return val
+
+    def _prepareRangeShiftIndexForDelete(self, ranges):  # wjw-add 7.1 fix3-safe
+        """
+        在 deleteTransformation 开始时只构建一次 ranges prefix-sum 索引。
+
+        返回 normalized_ranges。后续 _updateFixupsAfterDelete() 和
+        _updateDateLayoutAfterDelete() 都使用这个对象，因此 _removed_bytes_before()
+        能通过对象身份 O(1) 命中缓存。
+
+        这样同时满足：
+        - 性能：不会每个 fixup 都 O(n) 扫 ranges；
+        - 正确性：不依赖弱 cache key，不会因为 ranges 原地修改影响其他 benchmark。
+        """
+        normalized = self._mergeDeleteRanges(ranges or [])
+
+        starts = [s for s, _ in normalized]
+        ends = [e for _, e in normalized]
+
+        prefix = [0]
+        total = 0
+        for s, e in normalized:
+            total += e - s
+            prefix.append(total)
+
+        self._range_shift_index_active_obj = normalized
+        self._range_shift_index_val = (starts, ends, prefix)
+
+        return normalized
+
+    def _removed_bytes_before(self, addr, ranges):  # wjw-mod 6.26
+        """
+        返回 addr 之前已经删除的字节数。
+
+        与原始函数保持相同用途，但用 prefix-sum + binary search 加速。
+
+        半开区间边界：
+        - addr == start: 该地址已经落入删除区间，返回 None。
+        - addr == end  : 该地址不属于该删除区间，计入该区间删除字节数。
+        """
+        starts, ends, prefix = self._buildRangeShiftIndex(ranges)
+
+        if not starts:
+            return 0
+
+        # 完整位于 addr 之前的区间满足 end <= addr。
+        i = bisect_right(ends, addr)
+
+        # 若 addr 落入下一个未完全经过的删除区间，则该地址已不存在。
+        if i < len(starts) and starts[i] <= addr < ends[i]:
+            return None
+
+        return prefix[i]
 
     def _shift_text_addr(self, addr, ranges):
         removed = self._removed_bytes_before(addr, ranges)
@@ -272,105 +609,432 @@ class ShrinkCore(EssentialInfo):
         return addr - removed
 
     
-    def _iterAllFixupLists(self):
+    # ------------------------------------------------------------
+    # Original _iterAllFixupLists kept for reference.  # wjw-mod 7.1 fix1
+    # ------------------------------------------------------------
+#     def _iterAllFixupLists(self):  # wjw-mod 7.1 fix1 original kept commented
+#         """
+#         返回 [(section_name, fixup_list), ...]
+#         fixup_list 是 shrinkInfo.py 里存的 list（可以就地修改）
+#         """
+#         return [
+#             (C.SEC_TEXT,      self.getFixupsText()),
+#             (C.SEC_TEXT,      self.getFixupsOrphan()),
+#             (C.SEC_RODATA,    self.getFixupsRodata()),
+#             (C.SEC_DATA,      self.getFixupsData()),
+#             (C.SEC_DATA_REL,   self.getFixupsDataRel()),
+#             (C.SEC_INIT_ARR,  self.getFixupsInitArray()),
+#             (C.SEC_FINI_ARR,  self.getFixupsFiniArray()),
+#             (C.SEC_GOT,       self.getFixupsGOT()),
+#             (C.SEC_INIT,      self.getFixupsINIT()),
+#             (C.SEC_FINI,      self.getFixupsFINI()),
+#             (C.SEC_PLT,       self.getFixupsPLT()),
+#         ]
+#
+
+    def _iterAllFixupLists(self):  # wjw-mod 7.1 fix1
         """
         返回 [(section_name, fixup_list), ...]
-        fixup_list 是 shrinkInfo.py 里存的 list（可以就地修改）
+        fixup_list 是 shrinkInfo.py 里存的 list，可以就地修改。
+
+        修改点：
+        - 补充 getFixupsSpecial()，避免 .text 中归类为 special 的 fixup
+          没有经过 delete 后地址更新。  # wjw-mod 7.1 fix1
+        - 使用 hasattr 防护，兼容没有 getFixupsSpecial 的旧版本。  # wjw-mod 7.1 fix1
         """
-        return [
+        pairs = [
             (C.SEC_TEXT,      self.getFixupsText()),
             (C.SEC_TEXT,      self.getFixupsOrphan()),
+        ]
+
+        if hasattr(self, "getFixupsSpecial"):  # wjw-add 7.1 fix1
+            pairs.append((C.SEC_TEXT, self.getFixupsSpecial()))  # wjw-add 7.1 fix1
+
+        pairs.extend([
             (C.SEC_RODATA,    self.getFixupsRodata()),
             (C.SEC_DATA,      self.getFixupsData()),
-            (C.SEC_DATA_REL,   self.getFixupsDataRel()),
+            (C.SEC_DATA_REL,  self.getFixupsDataRel()),
             (C.SEC_INIT_ARR,  self.getFixupsInitArray()),
             (C.SEC_FINI_ARR,  self.getFixupsFiniArray()),
             (C.SEC_GOT,       self.getFixupsGOT()),
             (C.SEC_INIT,      self.getFixupsINIT()),
             (C.SEC_FINI,      self.getFixupsFINI()),
             (C.SEC_PLT,       self.getFixupsPLT()),
-        ]
+        ])
 
-    def _updateFixupsAfterDelete(self, ranges=None):
+        return pairs
+
+    # ------------------------------------------------------------
+    # Original _updateFixupsAfterDelete kept for reference.  # wjw-mod 7.1 fix1
+    # ------------------------------------------------------------
+#     def _updateFixupsAfterDelete(self, ranges=None):  # wjw-mod 7.1 fix1 original kept commented
+#         deleted_ids = set(bb.idx for bb in self.deletedBBContainer)
+#
+#         # reloc_num -> derefSz：你在 shrinkInfo 里已有映射（如果没有就自己放到一个工具函数里）
+#         reloc_num_to_sz = getattr(self, "reloc_num_to_derefSz", None)
+#         if reloc_num_to_sz is None:
+#             # 兜底：最常见的 x86-64 relocation 尺寸
+#             reloc_num_to_sz = {1:8, 2:4, 4:4, 10:4, 11:4, 24:8, 25:8, 28:8, 31:8, 33:8}
+#
+#         def is_pc_relative(reloc_num: int) -> bool:
+#             # 覆盖常见 PC-relative reloc（你后面可以补全）
+#             return reloc_num in (2, 4, 24, 9, 28, 41, 42, 39, 40, 26, 29, 3)
+#
+#         for sec_name, fixups in self._iterAllFixupLists():
+#             if not fixups:
+#                 continue
+#
+#             sec_base = self.EP.getSectionVA(sec_name)
+#
+#             kept = []
+#             for FI in fixups:
+#                 # A) 如果 fixup 挂了 parent BB，且 BB 被删 —— 仅对 text fixup 才有这种 parent，一般直接丢
+#                 if getattr(FI, "parent", None) and FI.parent.idx in deleted_ids:
+#                     continue
+#
+#                 # B) 更新 fixup 自身位置（仅当 fixup 自身在 text）
+#                 new_fi_va = self._shift_text_addr(FI.VA, ranges)
+#                 if new_fi_va is None:
+#                     # fixup 自身落到删掉区域（可能 orphan 或 parent 为空）
+#                     continue
+#                 FI.newVA = new_fi_va
+#                 FI.newOffset = FI.newVA - sec_base
+#                 # if self._isInText(FI.VA):
+#                 #     new_fi_va = self._shift_text_addr(FI.VA, ranges)
+#                 #     if new_fi_va is None:
+#                 #         # fixup 自身落到删掉区域（可能 orphan 或 parent 为空）
+#                 #         continue
+#                 #     FI.newVA = new_fi_va
+#                 #     FI.newOffset = FI.newVA - self.EP.getSectionVA(C.SEC_TEXT)
+#                 # else:
+#                 #     # 非 text 的 fixup，位置不动，但要保证 offset/VA 一致
+#                 #     FI.newVA = FI.VA
+#                 #     FI.newOffset = FI.newVA - sec_base
+#
+#                 # C) 目标地址：如果 refTo 指向 text，则 shift；否则不变
+#                 old_ref = getattr(FI, "refTo", None)
+#                 if old_ref is None:
+#                     # 你如果还没算 refTo，就至少先保留 FI，后面等你补齐 refTo 再二次更新
+#                     kept.append(FI)
+#                     continue
+#
+#                 new_ref = self._shift_text_addr(old_ref, ranges)
+#                 if new_ref is None:
+#                     # 目标落入删除区 -> 悬空引用
+#                     logging.warning("[shrink] drop fixup: target in deleted text. fixup_va=0x%x old_ref=0x%x", FI.VA, old_ref)
+#                     continue
+#                 FI.newRefTo = new_ref  # 直接覆盖，后续 patch 用新的
+#
+#                 if FI.newRefTo < 0 :
+#                     logging.info("stop")
+#
+#                 # D) 计算 newDerefVal_calc（用于你想做的比较/patch）
+#                 reloc_num = ((getattr(FI, "type_bits", 0) >> 16) & 0xFFFF)
+#                 if not getattr(FI, "derefSz", None):
+#                     FI.derefSz = reloc_num_to_sz.get(reloc_num, 4)
+#
+#                 add = getattr(FI, "add", 0)
+#                 if is_pc_relative(reloc_num):
+#                     FI.newRefVal = util.toSigned32((FI.newRefTo + add) - FI.newVA)
+#                 else:
+#                     # FI.newRefVal = FI.newRefTo + add
+#                     FI.newRefVal = FI.newRefTo # wjw-mod-6.18
+#
+#                 if FI.newRefVal < 0:
+#                     logging.info("stop")
+#
+#                 kept.append(FI)
+#
+#             # 就地替换该 section 的 fixup list
+#             fixups[:] = kept
+#
+
+    # ------------------------------------------------------------
+    # Original _updateFixupsAfterDelete kept for reference.  # wjw-mod 7.1 fix5-conservative-pcrel
+    # ------------------------------------------------------------
+#     def _updateFixupsAfterDelete(self, ranges=None):  # wjw-mod 7.1 fix1  # wjw-mod 7.1 fix5-conservative-pcrel original kept commented
+#         """
+#         根据删除后的 .text ranges 更新 fixup 的 newVA / newOffset / newRefTo / newRefVal。
+#
+#         修改点：
+#         - 删除原来的 logging.info("stop") 调试输出。  # wjw-mod 7.1 fix1
+#         - FI.newRefVal < 0 对 PC-relative relocation 是正常情况，不能打印 stop，
+#           也不能当作错误。  # wjw-mod 7.1 fix1
+#         - FI.newRefTo < 0 才是异常目标地址，改为 fail-fast。  # wjw-mod 7.1 fix1
+#         - 配合 _iterAllFixupLists() 中新增的 fixupsSpecial，统一更新
+#           text/special/orphan/data/init/fini 等 fixup list。  # wjw-mod 7.1 fix1
+#         """
+#         if not ranges:
+#             return
+#
+#         deleted_ids = set(bb.idx for bb in self.deletedBBContainer)
+#
+#         reloc_num_to_sz = getattr(self, "reloc_num_to_derefSz", None)
+#         if reloc_num_to_sz is None:
+#             # 常见 x86-64 relocation 尺寸兜底。  # wjw-mod 7.1 fix1
+#             reloc_num_to_sz = {
+#                 1: 8,    # R_X86_64_64
+#                 2: 4,    # R_X86_64_PC32
+#                 3: 4,    # R_X86_64_GOT32
+#                 4: 4,    # R_X86_64_PLT32
+#                 9: 4,    # R_X86_64_GOTPCREL
+#                 10: 4,   # R_X86_64_32
+#                 11: 4,   # R_X86_64_32S
+#                 24: 8,   # R_X86_64_PC64
+#                 25: 8,   # R_X86_64_GOTOFF64
+#                 26: 4,   # R_X86_64_GOTPC32
+#                 28: 8,   # R_X86_64_GOT64
+#                 29: 8,   # R_X86_64_GOTPCREL64
+#                 31: 8,   # R_X86_64_PLTOFF64
+#                 33: 8,   # R_X86_64_GOTPCRELX / related in some metadata encodings
+#                 39: 4,
+#                 40: 4,
+#                 41: 4,
+#                 42: 4,
+#             }
+#
+#         def is_pc_relative(reloc_num: int) -> bool:  # wjw-add 7.1 fix1
+#             # 覆盖常见 PC-relative reloc。PC-relative 的 newRefVal 是 signed displacement，
+#             # 因此负数完全正常。  # wjw-add 7.1 fix1
+#             return reloc_num in (2, 3, 4, 9, 24, 26, 28, 29, 39, 40, 41, 42)
+#
+#         for sec_name, fixups in self._iterAllFixupLists():
+#             if not fixups:
+#                 continue
+#
+#             sec_base = self.EP.getSectionVA(sec_name)
+#
+#             kept = []
+#             for FI in fixups:
+#                 # A) 如果 fixup 挂了 parent BB，且 parent BB 被删除，则该 fixup 不再输出。
+#                 if getattr(FI, "parent", None) and FI.parent.idx in deleted_ids:
+#                     continue
+#
+#                 # B) 更新 fixup 自身位置。
+#                 # 当前 shrink/binaryBuilder 的模型是：.text 删除后，后续已映射 section 也整体前移；
+#                 # 因此这里沿用 _shift_text_addr() 对 VA 做统一左移。最终 padding-aware 修正
+#                 # 会在 binaryBuilder.py 中重新计算。  # wjw-mod 7.1 fix1
+#                 new_fi_va = self._shift_text_addr(FI.VA, ranges)
+#                 if new_fi_va is None:
+#                     # fixup 自身落在被删除区域内。
+#                     continue
+#
+#                 FI.newVA = new_fi_va
+#                 FI.newOffset = FI.newVA - sec_base
+#
+#                 # C) 更新目标地址。
+#                 old_ref = getattr(FI, "refTo", None)
+#                 if old_ref is None:
+#                     kept.append(FI)
+#                     continue
+#
+#                 new_ref = self._shift_text_addr(old_ref, ranges)
+#                 if new_ref is None:
+#                     logging.warning(
+#                         "[shrink] drop fixup: target in deleted text. fixup_va=0x%x old_ref=0x%x",
+#                         FI.VA,
+#                         old_ref,
+#                     )
+#                     continue
+#
+#                 FI.newRefTo = new_ref
+#
+#                 if FI.newRefTo < 0:  # wjw-mod 7.1 fix1
+#                     raise RuntimeError(
+#                         "[shrink] invalid negative target VA: "
+#                         "section=%s fixup_va=0x%x old_ref=0x%x new_ref=0x%x"
+#                         % (sec_name, FI.VA, old_ref, FI.newRefTo)
+#                     )
+#
+#                 # D) 计算 newRefVal。
+#                 reloc_num = ((getattr(FI, "type_bits", 0) >> 16) & 0xFFFF)
+#                 if not getattr(FI, "derefSz", None):
+#                     FI.derefSz = reloc_num_to_sz.get(reloc_num, 4)
+#
+#                 add = getattr(FI, "add", 0)
+#                 if is_pc_relative(reloc_num):
+#                     FI.newRefVal = util.toSigned32((FI.newRefTo + add) - FI.newVA)
+#                 else:
+#                     # 保持 6.18 逻辑：非 PC-relative 使用 newRefTo。
+#                     FI.newRefVal = FI.newRefTo  # wjw-mod-6.18
+#
+#                 # 注意：FI.newRefVal < 0 对 PC-relative 是正常 signed displacement，
+#                 # 不能 logging.info("stop")。  # wjw-mod 7.1 fix1
+#
+#                 kept.append(FI)
+#
+#             fixups[:] = kept
+#
+
+    def _updateFixupsAfterDelete(self, ranges=None):  # wjw-mod 7.1 fix5-conservative-pcrel
+        """
+        Update fixup newVA / newOffset / newRefTo / newRefVal after deleting .text ranges.
+
+        fix5-conservative-pcrel:
+        - Keep fix3-safe prefix-index performance behavior.  # wjw-mod 7.1 fix5-conservative-pcrel
+        - Do not fail simply because old_ref is negative.  A negative old_ref can
+          be a rel32 displacement that was misclassified upstream.  Try to recover
+          the real PC-relative target first.  # wjw-add 7.1 fix5-conservative-pcrel
+        - Only shift values that are mapped runtime VAs. Non-address constants are
+          preserved instead of being treated as invalid targets.  # wjw-mod 7.1 fix5-conservative-pcrel
+        """
+        if not ranges:
+            return
+
         deleted_ids = set(bb.idx for bb in self.deletedBBContainer)
 
-        # reloc_num -> derefSz：你在 shrinkInfo 里已有映射（如果没有就自己放到一个工具函数里）
         reloc_num_to_sz = getattr(self, "reloc_num_to_derefSz", None)
         if reloc_num_to_sz is None:
-            # 兜底：最常见的 x86-64 relocation 尺寸
-            reloc_num_to_sz = {1:8, 2:4, 4:4, 10:4, 11:4, 24:8, 25:8, 28:8, 31:8, 33:8}
+            reloc_num_to_sz = {
+                1: 8,
+                2: 4,
+                3: 4,
+                4: 4,
+                9: 4,
+                10: 4,
+                11: 4,
+                12: 2,
+                13: 2,
+                14: 1,
+                15: 1,
+                21: 4,
+                22: 4,
+                23: 4,
+                24: 8,
+                25: 8,
+                26: 4,
+                27: 8,
+                28: 8,
+                29: 8,
+                30: 4,
+                31: 8,
+                32: 4,
+                33: 4,
+                34: 4,
+                38: 8,
+                39: 4,
+                40: 4,
+                41: 4,
+                42: 4,
+            }
 
-        def is_pc_relative(reloc_num: int) -> bool:
-            # 覆盖常见 PC-relative reloc（你后面可以补全）
-            return reloc_num in (2, 4, 24, 9, 28, 41, 42, 39, 40, 26, 29, 3)
+        def is_pc_relative(reloc_num: int) -> bool:  # wjw-add 7.1 fix5-conservative-pcrel
+            # Conservative primary rule: trust constants.py.  Ambiguous
+            # relocation numbers are handled only by recovery below.
+            try:
+                return reloc_num in set(getattr(C, "X64_PC_REL_RELOCS_NUM", set()))
+            except Exception:
+                return False
+
+        def is_pc_relative_recovery_candidate(FI, reloc_num: int) -> bool:  # wjw-add 7.1 fix5-conservative-pcrel
+            candidates = {2, 4, 9, 13, 15, 24, 26, 28, 29, 34, 39, 40, 41, 42}
+            if reloc_num in candidates:
+                return True
+            try:
+                return int(getattr(FI, "derefVal", 0)) < 0 and int(getattr(FI, "derefSz", 0) or 0) in (1, 2, 4, 8)
+            except Exception:
+                return False
+
+        def is_mapped_va(addr):  # wjw-add 7.1 fix5-conservative-pcrel
+            try:
+                if addr is None:
+                    return False
+                addr = int(addr)
+                if addr <= 0:
+                    return False
+                if self.EI.getBBlByVA(addr):
+                    return True
+                return self.EP.getSectionByVA(addr) is not None
+            except Exception:
+                return False
+
+        def recover_pc_relative_ref(FI, reloc_num):  # wjw-add 7.1 fix5-conservative-pcrel
+            if not hasattr(FI, "derefVal"):
+                return None
+            deref_sz = int(getattr(FI, "derefSz", 0) or reloc_num_to_sz.get(reloc_num, 0) or 0)
+            if deref_sz <= 0:
+                return None
+            try:
+                pc_ref = int(FI.VA) + deref_sz + util.toSigned32(int(FI.derefVal))
+            except Exception:
+                return None
+            return pc_ref if is_mapped_va(pc_ref) else None
 
         for sec_name, fixups in self._iterAllFixupLists():
             if not fixups:
                 continue
 
             sec_base = self.EP.getSectionVA(sec_name)
-
             kept = []
+
             for FI in fixups:
-                # A) 如果 fixup 挂了 parent BB，且 BB 被删 —— 仅对 text fixup 才有这种 parent，一般直接丢
                 if getattr(FI, "parent", None) and FI.parent.idx in deleted_ids:
                     continue
 
-                # B) 更新 fixup 自身位置（仅当 fixup 自身在 text）
                 new_fi_va = self._shift_text_addr(FI.VA, ranges)
                 if new_fi_va is None:
-                    # fixup 自身落到删掉区域（可能 orphan 或 parent 为空）
                     continue
+
                 FI.newVA = new_fi_va
                 FI.newOffset = FI.newVA - sec_base
-                # if self._isInText(FI.VA):
-                #     new_fi_va = self._shift_text_addr(FI.VA, ranges)
-                #     if new_fi_va is None:
-                #         # fixup 自身落到删掉区域（可能 orphan 或 parent 为空）
-                #         continue
-                #     FI.newVA = new_fi_va
-                #     FI.newOffset = FI.newVA - self.EP.getSectionVA(C.SEC_TEXT)
-                # else:
-                #     # 非 text 的 fixup，位置不动，但要保证 offset/VA 一致
-                #     FI.newVA = FI.VA
-                #     FI.newOffset = FI.newVA - sec_base
 
-                # C) 目标地址：如果 refTo 指向 text，则 shift；否则不变
                 old_ref = getattr(FI, "refTo", None)
                 if old_ref is None:
-                    # 你如果还没算 refTo，就至少先保留 FI，后面等你补齐 refTo 再二次更新
                     kept.append(FI)
                     continue
 
-                new_ref = self._shift_text_addr(old_ref, ranges)
-                if new_ref is None:
-                    # 目标落入删除区 -> 悬空引用
-                    logging.warning("[shrink] drop fixup: target in deleted text. fixup_va=0x%x old_ref=0x%x", FI.VA, old_ref)
-                    continue
-                FI.newRefTo = new_ref  # 直接覆盖，后续 patch 用新的
-
-                if FI.newRefTo < 0 :
-                    logging.info("stop")
-
-                # D) 计算 newDerefVal_calc（用于你想做的比较/patch）
                 reloc_num = ((getattr(FI, "type_bits", 0) >> 16) & 0xFFFF)
                 if not getattr(FI, "derefSz", None):
-                    FI.derefSz = reloc_num_to_sz.get(reloc_num, 4)
+                    FI.derefSz = reloc_num_to_sz.get(reloc_num, 0)
+
+                # If old_ref is not a mapped VA, try to recover a PC-relative target.
+                # This handles older shrinkInfo/constants that misclassified rel32 as
+                # absolute and produced old_ref=negative.  # wjw-add 7.1 fix5-conservative-pcrel
+                address_like_ref = is_mapped_va(old_ref)
+                recovered_ref = None
+                if not address_like_ref and (getattr(FI, "isRela", False) or is_pc_relative(reloc_num) or is_pc_relative_recovery_candidate(FI, reloc_num)):
+                    recovered_ref = recover_pc_relative_ref(FI, reloc_num)
+                    if recovered_ref is not None:
+                        old_ref = recovered_ref
+                        FI.refTo = recovered_ref
+                        FI.isRela = True
+                        address_like_ref = True
+
+                if address_like_ref:
+                    new_ref = self._shift_text_addr(old_ref, ranges)
+                    if new_ref is None:
+                        logging.warning(
+                            "[shrink] drop fixup: target in deleted text. fixup_va=0x%x old_ref=0x%x",
+                            FI.VA,
+                            old_ref,
+                        )
+                        continue
+                    FI.newRefTo = new_ref
+                else:
+                    # Non-address constants are preserved.  This avoids turning a
+                    # signed displacement or integer literal into an invalid VA.  # wjw-mod 7.1 fix5-conservative-pcrel
+                    FI.newRefTo = old_ref
 
                 add = getattr(FI, "add", 0)
-                if is_pc_relative(reloc_num):
-                    FI.newRefVal = util.toSigned32((FI.newRefTo + add) - FI.newVA)
+                if getattr(FI, "isRela", False) or is_pc_relative(reloc_num):
+                    if address_like_ref:
+                        # PC-relative encoded value is relative to the end of the
+                        # encoded operand.  Do not raise when the result is negative;
+                        # signed displacement can be negative.  # wjw-mod 7.1 fix5-conservative-pcrel
+                        raw_disp = (FI.newRefTo + add) - FI.newVA - int(FI.derefSz)
+                        if int(FI.derefSz) == 4:
+                            FI.newRefVal = util.toSigned32(raw_disp)
+                        else:
+                            FI.newRefVal = raw_disp
+                    else:
+                        FI.newRefVal = getattr(FI, "derefVal", old_ref)
                 else:
-                    FI.newRefVal = FI.newRefTo + add
-
-                if FI.newRefVal < 0:
-                    logging.info("stop")
+                    FI.newRefVal = FI.newRefTo  # wjw-mod-6.18
 
                 kept.append(FI)
 
-            # 就地替换该 section 的 fixup list
             fixups[:] = kept
-        
+
     def _updateDateLayoutAfterDelete(self, ranges=None):
         """
         更新 DataLayout 在 shrink 后的地址信息：
@@ -561,16 +1225,37 @@ class ShrinkCore(EssentialInfo):
         # Maintain BBLs in a randomized order
         self.randomizedBBContainer = [self.EI.getBasicBlock(bbi) for bbi in self.randLayout]
 
-    def deleteTransformation(self, granularity=0, ranges=None):
+    # ------------------------------------------------------------
+    # Original deleteTransformation kept for reference.  # wjw-mod 7.1 fix3-safe
+    # ------------------------------------------------------------
+#     def deleteTransformation(self, granularity=0, ranges=None):  # wjw-mod 7.1 fix3-safe original kept commented
+#         """
+#
+#         """
+#         self._generateDeleteTable(granularity, ranges)
+#
+#         self._updateFixupsAfterDelete(ranges)
+#
+#         self._updateDateLayoutAfterDelete(ranges)
+#
+#
+
+    def deleteTransformation(self, granularity=0, ranges=None):  # wjw-mod 7.1 fix3-safe
         """
-        
+        Delete transformation entry.
+
+        fix3-safe:
+        - 在进入删除表生成 / fixup 更新前，先规范化 ranges 并建立一次 prefix-sum 索引。
+        - 后续所有地址 shift 都使用同一个 normalized_ranges 对象，避免重复构造索引，
+          同时避免弱 cache key 误命中影响其他 benchmark。
         """
-        self._generateDeleteTable(granularity, ranges)
+        normalized_ranges = self._prepareRangeShiftIndexForDelete(ranges)  # wjw-add 7.1 fix3-safe
 
-        self._updateFixupsAfterDelete(ranges)
+        self._generateDeleteTable(granularity, normalized_ranges)
 
-        self._updateDateLayoutAfterDelete(ranges)
+        self._updateFixupsAfterDelete(normalized_ranges)
 
+        self._updateDateLayoutAfterDelete(normalized_ranges)
 
     def performTransformation(self, granularity=0):
         """

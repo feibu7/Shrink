@@ -3114,7 +3114,7 @@ Layout::merge_fixup(ShuffleInfo::ReorderInfo &to_add_info,
                 continue;
 
             fixup_output = pfixupinfo->add_finiarray();
-            set_fixup(fixup_output, fixup_input, pfrom_object, symtab, 5);
+            set_fixup(fixup_output, fixup_input, pfrom_object, symtab, 6);
         }
     }
 }
