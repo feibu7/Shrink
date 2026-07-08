@@ -340,11 +340,127 @@ class Fixups():
     def hasOrphanFixups(self):
         """  Check if the section contains any orphan fixup """
         return self.sectionName == C.SEC_TEXT and len(self.FixupsLayoutOrphan) > 0
+    
+    def _getTextReorderRange(self):  # wjw-add 2026-07-08
+        """
+        Return the .text section-offset range covered by the reorder/shrink object.
+
+        Fixup2BB is constructed from bb_fixup_cnt.  That count is computed only
+        for text fixups inside:
+            [shrinkObjStartFromText, shrinkObjStartFromText + shrinkedObjSize)
+
+        Therefore, only fixups inside this range are allowed to consume textIdx.
+            """
+        start = int(self.CI.shrinkObjStartFromText)
+        end = start + int(self.CI.shrinkedObjSize)
+        return start, end
+
+
+    def _isTextFixupInReorderRange(self, FI):  # wjw-add 2026-07-08
+        start, end = self._getTextReorderRange()
+        off = int(getattr(FI, "offset", -1))
+        return start <= off < end
+
+
+    def _bbContainsTextOffset(self, BBL, off):  # wjw-add 2026-07-08
+        if BBL is None:
+            return False
+
+        try:
+            bb_start = int(BBL.offsetFromSection)
+            bb_end = bb_start + int(BBL.size)
+            off = int(off)
+        except Exception:
+            return False
+
+        return bb_start <= off < bb_end
+
+
+    def _buildTextBBOffsetIndex(self):  # wjw-add 2026-07-08
+        """
+        Build a cached BB interval index by .text section offset.
+
+        This is used only as a safety fallback when Fixup2BB[textIdx] returns
+        a candidate parent that does not actually contain the fixup offset.
+        """
+        cached = getattr(self, "_text_bb_offset_index", None)
+        if cached is not None:
+            return cached
+
+        intervals = []
+
+        for BBL in self.CI.getBasicBlocks():
+            try:
+                start = int(BBL.offsetFromSection)
+                size = int(BBL.size)
+            except Exception:
+                continue
+
+            if size <= 0:
+                continue
+
+            intervals.append((start, start + size, BBL))
+
+        intervals.sort(key=lambda x: (x[0], x[1], x[2].idx))
+
+        starts = [x[0] for x in intervals]
+        self._text_bb_offset_index = (starts, intervals)
+        return self._text_bb_offset_index
+
+
+    def _findTextParentByOffset(self, off):  # wjw-add 2026-07-08
+        from bisect import bisect_right
+
+        try:
+            off = int(off)
+        except Exception:
+            return None
+
+        starts, intervals = self._buildTextBBOffsetIndex()
+
+        if not starts:
+            return None
+
+        idx = bisect_right(starts, off) - 1
+
+        if idx < 0 or idx >= len(intervals):
+            return None
+
+        start, end, BBL = intervals[idx]
+
+        if start <= off < end:
+            return BBL
+
+        return None
+
+
+    def _resolveTextFixupParent(self, FI, textIdx):  # wjw-add 2026-07-08
+        """
+        Resolve the parent BB for a .text fixup inside the reorder range.
+
+        Fixup2BB[textIdx] is still used as the primary source because it follows
+        metadata fixup counts.  However, the candidate must contain FI.offset.
+        If it does not, fall back to offset-based BB lookup.
+
+        This prevents prefix/tail .text fixups from shifting textIdx and causing
+        wrong parent assignment, e.g. off=0x14851 being attached to BB4201.
+        """
+        candidate = None
+
+        try:
+            candidate = self.CI.getBasicBlock(self.Fixup2BB[textIdx])
+        except Exception:
+            candidate = None
+
+        if self._bbContainsTextOffset(candidate, FI.offset):
+            return candidate
+
+        return self._findTextParentByOffset(FI.offset)
 
     def _generateFixupList(self, bar):
         """ Initialize the fixup information from metadata """
-        # The following is counting non-special fixups, excluding the type 5
         textIdx, specialIdx, orphanIdx = 0, 0, 0
+
         for idx in range(len(self.FixupData)):
             FI = unit.Fixup()
 
@@ -352,24 +468,111 @@ class Fixups():
 
             FI.VA = FI.offset + self.secOff
 
-            # Assign the parent of the BB and add it to the list iff .text section
             if self.sectionName == C.SEC_TEXT:
-                try:
-                    FI.parent = self.CI.getBasicBlock(self.Fixup2BB[textIdx])
-                    FI.parent.Fixups.append(FI)
-                except:
+                consumeTextIdx = False
+
+                if self._isTextFixupInReorderRange(FI):
+                    consumeTextIdx = True
+                    parent = self._resolveTextFixupParent(FI, textIdx)
+
+                    if parent is not None:
+                        FI.parent = parent
+                        FI.parent.Fixups.append(FI)
+                    else:
+                        FI.isOrphan = True
+                        logging.warning(
+                            "[fixup-parent] cannot resolve parent for in-range text fixup: idx=%d textIdx=%d off=0x%x VA=0x%x",
+                            idx,
+                            textIdx,
+                            int(FI.offset),
+                            int(FI.VA),
+                        )
+                else:
+                    # wjw-add 2026-07-08
+                    # Fixup2BB is built only for the reorder/shrink object range.
+                    # Text fixups outside that range must not consume textIdx;
+                    # otherwise all later Fixup2BB mappings can be shifted.
+                    # Keep them as orphan text fixups so prefix/tail emission can still patch them.
                     FI.isOrphan = True
 
-            if FI.isOrphan:
-                FI.idx = orphanIdx
-                FI.isRela = True    # Should be done manually (metadata does not have it)
-                self.FixupsLayoutOrphan.append(FI)
-                orphanIdx += 1
+                if FI.isOrphan:
+                    FI.idx = orphanIdx
+                    FI.isRela = True
+                    self.FixupsLayoutOrphan.append(FI)
+                    orphanIdx += 1
+                else:
+                    FI.idx = textIdx
+                    self.FixupsLayout.append(FI)
+
+                if consumeTextIdx:
+                    textIdx += 1
+
             else:
                 FI.idx = textIdx
                 self.FixupsLayout.append(FI)
                 textIdx += 1
-            bar += 1
+
+            bar += 1    
+    # def _generateFixupList(self, bar):
+    #     """ Initialize the fixup information from metadata """
+    #     # The following is counting non-special fixups, excluding the type 5
+    #     textIdx, specialIdx, orphanIdx = 0, 0, 0
+    #     for idx in range(len(self.FixupData)):
+    #         FI = unit.Fixup()
+
+    #         FI.offset, FI.type_bits, FI.base_bbl_sym, FI.base_section, FI.target_bbl_sym, FI.target_section, FI.section, FI.add, FI.step = self.FixupData[idx]
+
+    #         FI.VA = FI.offset + self.secOff
+
+    #         # wjw-debug 2026-07-08: trace copyString call fixup during Fixup object construction.
+    #         if self.sectionName == C.SEC_TEXT and int(FI.offset) in (0x14851, 0x1485f, 0x14870, 0x148ae):
+    #             logging.warning(
+    #                 "[BB-FIXUP-GENERATE-IN] idx=%d textIdx=%d off=0x%x VA=0x%x type_bits=0x%x target=0x%x add=%d Fixup2BB_len=%d",
+    #                 idx,
+    #                 textIdx,
+    #                 int(FI.offset),
+    #                 int(FI.VA),
+    #                 int(FI.type_bits),
+    #                 int(FI.target_bbl_sym),
+    #                 int(FI.add),
+    #                 len(self.Fixup2BB) if hasattr(self, "Fixup2BB") else -1,
+    #             )
+
+    #         # Assign the parent of the BB and add it to the list iff .text section
+    #         if self.sectionName == C.SEC_TEXT:
+    #             try:
+    #                 FI.parent = self.CI.getBasicBlock(self.Fixup2BB[textIdx])
+    #                 FI.parent.Fixups.append(FI)
+    #                 # wjw-debug 2026-07-08
+    #                 if self.sectionName == C.SEC_TEXT and int(FI.offset) in (0x14851, 0x1485f, 0x14870, 0x148ae):
+    #                     logging.warning(
+    #                         "[BB-FIXUP-GENERATE-PARENT] off=0x%x textIdx=%d parentBB=%s parentVA=0x%x parentSize=0x%x",
+    #                         int(FI.offset),
+    #                         textIdx,
+    #                         getattr(FI.parent, "idx", None),
+    #                         int(getattr(FI.parent, "VA", 0)),
+    #                         int(getattr(FI.parent, "size", 0)),
+    #                     )
+    #             except:
+    #                 FI.isOrphan = True
+    #                 # wjw-debug 2026-07-08
+    #                 if self.sectionName == C.SEC_TEXT and int(FI.offset) in (0x14851, 0x1485f, 0x14870, 0x148ae):
+    #                     logging.warning(
+    #                         "[BB-FIXUP-GENERATE-ORPHAN] off=0x%x textIdx=%d reason=Fixup2BB lookup failed",
+    #                         int(FI.offset),
+    #                         textIdx,
+    #                     )
+
+    #         if FI.isOrphan:
+    #             FI.idx = orphanIdx
+    #             FI.isRela = True    # Should be done manually (metadata does not have it)
+    #             self.FixupsLayoutOrphan.append(FI)
+    #             orphanIdx += 1
+    #         else:
+    #             FI.idx = textIdx
+    #             self.FixupsLayout.append(FI)
+    #             textIdx += 1
+    #         bar += 1
 
     # ------------------------------------------------------------
     # Original _processRefs kept for reference.  # wjw-mod 7.1 fix2-safe

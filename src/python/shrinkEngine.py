@@ -968,11 +968,32 @@ class ShrinkCore(EssentialInfo):
             kept = []
 
             for FI in fixups:
+                # if getattr(FI, "parent", None) and FI.parent.idx in deleted_ids:
+                #     continue
+                # wjw-debug 2026-07-08
                 if getattr(FI, "parent", None) and FI.parent.idx in deleted_ids:
+                    if int(getattr(FI, "offset", -1)) in (0x14851, 0x1485f, 0x14870, 0x148ae):
+                        logging.warning(
+                            "[BB-FIXUP-DROP-PARENT-DELETED] off=0x%x VA=0x%x parentBB=%s parentVA=0x%x",
+                            int(FI.offset),
+                            int(getattr(FI, "VA", 0)),
+                            getattr(FI.parent, "idx", None),
+                            int(getattr(FI.parent, "VA", 0)),
+                        )
                     continue
 
+                # new_fi_va = self._shift_text_addr(FI.VA, ranges)
+                # if new_fi_va is None:
+                #     continue
+                # wjw-debug 2026-07-08
                 new_fi_va = self._shift_text_addr(FI.VA, ranges)
                 if new_fi_va is None:
+                    if int(getattr(FI, "offset", -1)) in (0x14851, 0x1485f, 0x14870, 0x148ae):
+                        logging.warning(
+                            "[BB-FIXUP-DROP-SOURCE-DELETED] off=0x%x VA=0x%x",
+                            int(FI.offset),
+                            int(getattr(FI, "VA", 0)),
+                        )
                     continue
 
                 FI.newVA = new_fi_va
@@ -1002,12 +1023,26 @@ class ShrinkCore(EssentialInfo):
 
                 if address_like_ref:
                     new_ref = self._shift_text_addr(old_ref, ranges)
+                    # if new_ref is None:
+                    #     logging.warning(
+                    #         "[shrink] drop fixup: target in deleted text. fixup_va=0x%x old_ref=0x%x",
+                    #         FI.VA,
+                    #         old_ref,
+                    #     )
+                    #     continue
                     if new_ref is None:
                         logging.warning(
                             "[shrink] drop fixup: target in deleted text. fixup_va=0x%x old_ref=0x%x",
                             FI.VA,
                             old_ref,
                         )
+                        if int(getattr(FI, "offset", -1)) in (0x14851, 0x1485f, 0x14870, 0x148ae):
+                            logging.warning(
+                                "[BB-FIXUP-DROP-TARGET-DELETED] off=0x%x VA=0x%x old_ref=0x%x",
+                                int(FI.offset),
+                                int(getattr(FI, "VA", 0)),
+                                int(old_ref),
+                            )
                         continue
                     FI.newRefTo = new_ref
                 else:

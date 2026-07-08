@@ -2939,6 +2939,16 @@ Layout::update_shuffleInfo(Symbol_table *symtab) {
                         rand_contents = q_obj->section_contents(q_obj->rand_ndx, &rand_sec_len, false);
                         std::string rand_input(reinterpret_cast<const char *>(rand_contents), rand_sec_len);
                         reorder_info.ParseFromString(rand_input);
+                        // wjw-debug 2026-07-07: diagnose .rand parsing for gmem.cc.o only.
+                        if (q_obj->name().find("gmem.cc.o") != std::string::npos) {
+                            fprintf(stderr,
+                                    "[GOLD-RAND-PARSE] obj=%s rand_ndx=%u rand_len=0x%lx fixup_size=%d layout_size=%d\n",
+                                    q_obj->name().c_str(),
+                                    q_obj->rand_ndx,
+                                    (unsigned long)rand_sec_len,
+                                    reorder_info.fixup_size(),
+                                    reorder_info.layout_size());
+                        }
 
                         // wjw-add
                         // gold_info("reorder_info: %s");
@@ -3059,9 +3069,42 @@ Layout::merge_fixup(ShuffleInfo::ReorderInfo &to_add_info,
 
         for (int j_1 = 0; j_1 < fixup_info.text_size(); ++j_1) {
             const ShuffleInfo::ReorderInfo_FixupInfo_FixupTuple& fixup_input = fixup_info.text(j_1);
+            // wjw-debug 2026-07-07: check whether object-level .rand contains copyString call fixups.
+            if (pfrom_object->name().find("gmem.cc.o") != std::string::npos
+                && (fixup_input.offset() == 0x5c1
+                    || fixup_input.offset() == 0x5cf
+                    || fixup_input.offset() == 0x5e0
+                    || (fixup_input.offset() >= 0x5b0 && fixup_input.offset() <= 0x600))) {
+                fprintf(stderr,
+                        "[GOLD-RAND-MERGE-TEXT-IN] obj=%s j=%d input_off=0x%lx section=%u type=0x%x add=%ld text_size=%d target=0x%lx target_sec=%u base=0x%lx base_sec=%u\n",
+                        pfrom_object->name().c_str(),
+                        j_1,
+                        (unsigned long)fixup_input.offset(),
+                        fixup_input.section(),
+                        fixup_input.type(),
+                        (long)fixup_input.add(),
+                        fixup_info.text_size(),
+                        (unsigned long)fixup_input.target_bbl_sym(),
+                        fixup_input.target_section(),
+                        (unsigned long)fixup_input.base_bbl_sym(),
+                        fixup_input.base_section());
+            }
 
-            if (!pfrom_object->section_exist(fixup_input.section()))
+            if (!pfrom_object->section_exist(fixup_input.section())){
+              // wjw-debug 2026-07-07
+              if (pfrom_object->name().find("gmem.cc.o") != std::string::npos
+                  && (fixup_input.offset() == 0x5c1
+                      || fixup_input.offset() == 0x5cf
+                      || fixup_input.offset() == 0x5e0
+                      || (fixup_input.offset() >= 0x5b0 && fixup_input.offset() <= 0x600))) {
+                  fprintf(stderr,
+                          "[GOLD-RAND-MERGE-SKIP] obj=%s input_off=0x%lx section=%u reason=section_not_exist\n",
+                          pfrom_object->name().c_str(),
+                          (unsigned long)fixup_input.offset(),
+                          fixup_input.section());
+              }
                 continue;
+            }
 
             fixup_output = pfixupinfo->add_text();
             set_fixup(fixup_output, fixup_input, pfrom_object, symtab, 1);
@@ -3129,6 +3172,24 @@ void Layout::set_fixup(ShuffleInfo::ReorderInfo_FixupInfo_FixupTuple *fixup_outp
     const std::vector<Address> &out_offsets(pfrom_object->section_offsets());
     Output_section* output_sections = pfrom_object->get_output_section(fixup_input.section());
     uint64_t fixup_offset = fixup_input.offset() + out_offsets[fixup_input.section()];
+    // wjw-debug 2026-07-07: check object offset -> final output section offset mapping.
+    if (pfrom_object->name().find("gmem.cc.o") != std::string::npos
+        && (fixup_input.offset() == 0x5c1
+            || fixup_input.offset() == 0x5cf
+            || fixup_input.offset() == 0x5e0
+            || (fixup_input.offset() >= 0x5b0 && fixup_input.offset() <= 0x600))) {
+        fprintf(stderr,
+                "[GOLD-RAND-SET-FIXUP] obj=%s input_off=0x%lx section=%u out_sec_off=0x%lx final_off=0x%lx out_sec=%s type=0x%x add=%ld sec_flag=%d\n",
+                pfrom_object->name().c_str(),
+                (unsigned long)fixup_input.offset(),
+                fixup_input.section(),
+                (unsigned long)out_offsets[fixup_input.section()],
+                (unsigned long)fixup_offset,
+                output_sections ? output_sections->name() : "<null>",
+                fixup_input.type(),
+                (long)fixup_input.add(),
+                sec_flag);
+    }
 
     output_sections->fixup_map[fixup_offset] = fixup_output;
     fixup_output->set_info(pfrom_object->get_output_section(fixup_input.section())->name());
@@ -6403,6 +6464,49 @@ Layout::write_sections_after_input_sections(Output_file* of)
     /// xie: Serialize the message and write it to the .rand section
     Output_section_data* odata;
     if (this->need_output_rand) {
+        // wjw-debug 2026-07-07: check whether copyString call fixups still exist before final .rand serialization.
+        {
+            ShuffleInfo::ReorderInfo& gsi = this->get_global_shuffleInfo();
+
+            int found_copystring_fixup = 0;
+            int total_text_fixups = 0;
+
+            for (int f = 0; f < gsi.fixup_size(); ++f) {
+                const ShuffleInfo::ReorderInfo_FixupInfo& fixup_info = gsi.fixup(f);
+                total_text_fixups += fixup_info.text_size();
+
+                for (int i = 0; i < fixup_info.text_size(); ++i) {
+                    const ShuffleInfo::ReorderInfo_FixupInfo_FixupTuple& t = fixup_info.text(i);
+
+                    if (t.offset() == 0x14851
+                        || t.offset() == 0x1485f
+                        || t.offset() == 0x14870
+                        || t.offset() == 0x148ae
+                        || (t.offset() >= 0x14840 && t.offset() <= 0x148c0)) {
+                        found_copystring_fixup = 1;
+
+                        fprintf(stderr,
+                                "[GOLD-RAND-FINAL-WRITE-CHECK] fixup_idx=%d text_idx=%d offset=0x%lx type=0x%x add=%ld target=0x%lx base=0x%lx info=%s text_size=%d fixup_size=%d\n",
+                                f,
+                                i,
+                                (unsigned long)t.offset(),
+                                t.type(),
+                                (long)t.add(),
+                                (unsigned long)t.target_bbl_sym(),
+                                (unsigned long)t.base_bbl_sym(),
+                                t.info().c_str(),
+                                fixup_info.text_size(),
+                                gsi.fixup_size());
+                    }
+                }
+            }
+
+            fprintf(stderr,
+                    "[GOLD-RAND-FINAL-WRITE-SUMMARY] fixup_size=%d total_text_fixups=%d found_copystring_fixup=%d\n",
+                    gsi.fixup_size(),
+                    total_text_fixups,
+                    found_copystring_fixup);
+        }
         const std::string metadata = this->get_global_shuffleInfo().SerializeAsString();
         odata = new Output_data_const(metadata.c_str(), metadata.length(), 1);
         this->rand->add_output_section_data(odata);

@@ -4889,6 +4889,32 @@ Target_x86_64<size>::Relocate::relocate(
             fixup_tuple = nullptr;
         else
             fixup_tuple = find_retu->second;
+        
+        // wjw-debug 2026-07-07: check whether relocation offset hits merged fixup_map.
+        {
+            const char* gsym_name_reloc_probe = gsym != NULL ? gsym->name() : "<local-or-null>";
+
+            if (relinfo->object->name().find("gmem.cc.o") != std::string::npos
+                && (rela.get_r_offset() == 0x5c1
+                    || rela.get_r_offset() == 0x5cf
+                    || rela.get_r_offset() == 0x5e0
+                    || strcmp(gsym_name_reloc_probe, "strlen") == 0
+                    || strcmp(gsym_name_reloc_probe, "gmalloc") == 0
+                    || strcmp(gsym_name_reloc_probe, "strcpy") == 0)) {
+                fprintf(stderr,
+                        "[GOLD-RELOC-PROBE] obj=%s os=%s r_off=0x%lx r_type=%u sym=%s address=0x%lx os_addr=0x%lx fixup_off=0x%lx has_rand=%d map_hit=%d\n",
+                        relinfo->object->name().c_str(),
+                        os ? os->name() : "<null>",
+                        (unsigned long)rela.get_r_offset(),
+                        r_type,
+                        gsym_name_reloc_probe,
+                        (unsigned long)address,
+                        (unsigned long)(os ? os->address() : 0),
+                        (unsigned long)fixup_offset,
+                        relinfo->object->has_rand ? 1 : 0,
+                        fixup_tuple == nullptr ? 0 : 1);
+            }
+        }
 
         if (fixup_tuple != nullptr){
             // Set the 9th bit to 1 to indicate that the fixup is a relocation item
@@ -4933,6 +4959,31 @@ Target_x86_64<size>::Relocate::relocate(
 
     /// xie: If the relocation is not recorded in the pointer metadata, we need to create a new entry
     need_add = need_output_rand && my_layout->is_fixup_section(os->name()) && !relinfo->object->has_rand;
+
+    // wjw-debug 2026-07-07: check why missing relocation metadata is or is not added.
+    {
+        const char* gsym_name_need_probe = gsym != NULL ? gsym->name() : "<local-or-null>";
+
+        if (relinfo->object->name().find("gmem.cc.o") != std::string::npos
+            && (rela.get_r_offset() == 0x5c1
+                || rela.get_r_offset() == 0x5cf
+                || rela.get_r_offset() == 0x5e0
+                || strcmp(gsym_name_need_probe, "strlen") == 0
+                || strcmp(gsym_name_need_probe, "gmalloc") == 0
+                || strcmp(gsym_name_need_probe, "strcpy") == 0)) {
+            fprintf(stderr,
+                    "[GOLD-NEED-ADD-PROBE] obj=%s r_off=0x%lx r_type=%u sym=%s need_output_rand=%d is_fixup_sec=%d has_rand=%d fixup_tuple_null=%d need_add=%d\n",
+                    relinfo->object->name().c_str(),
+                    (unsigned long)rela.get_r_offset(),
+                    r_type,
+                    gsym_name_need_probe,
+                    need_output_rand ? 1 : 0,
+                    my_layout->is_fixup_section(os->name()) ? 1 : 0,
+                    relinfo->object->has_rand ? 1 : 0,
+                    fixup_tuple == nullptr ? 1 : 0,
+                    need_add ? 1 : 0);
+        }
+    }
 
 
   // Get the GOT offset if needed.

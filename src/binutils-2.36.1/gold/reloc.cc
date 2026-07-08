@@ -837,10 +837,10 @@ Sized_relobj_file<size, big_endian>::write_sections(const Layout* layout,
       const Output_section* os = out_sections[i];
 
       // wjw-add
-      if(os){
-        gold_info("write_data_sec_name: %s", os->name());
+      // if(os){
+      //   gold_info("write_data_sec_name: %s", os->name());
 
-      }
+      // }
       if (os == NULL)
 	continue;
       Address output_offset = out_offsets[i];

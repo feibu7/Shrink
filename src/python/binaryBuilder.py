@@ -55,11 +55,15 @@ class BinaryBuilder():
         self.origBin = self.EP.bin  # Original Binary Dump
         self.instBin = b""           # Instrumented Binary
 
-        # Padding-aware delete-mode layout state.  # wjw-add 7.1
-        self._wjw_shift_va = None  # wjw-add 7.1
-        self._wjw_text_tail_padding = 0  # wjw-add 7.1
-        self._wjw_text_file_end = None  # wjw-add 7.1
-        self._wjw_text_va_end = None  # wjw-add 7.1
+        # Padding-aware delete-mode layout state.
+        # self._wjw_shift_va = None  # wjw-mod 2026-07-06 original attribute renamed
+        # self._wjw_text_tail_padding = 0  # wjw-mod 2026-07-06 original attribute renamed
+        # self._wjw_text_file_end = None  # wjw-mod 2026-07-06 original attribute renamed
+        # self._wjw_text_va_end = None  # wjw-mod 2026-07-06 original attribute renamed
+        self._delete_shift_va = None  # wjw-add 2026-07-06
+        self._text_tail_padding = 0  # wjw-add 2026-07-06
+        self._text_file_end = None  # wjw-add 2026-07-06
+        self._text_va_end = None  # wjw-add 2026-07-06
 
         # Define a simple function for packing/unpacking
         self.PK  = lambda f, val: struct.pack(self.fmt[f], val)
@@ -115,19 +119,975 @@ class BinaryBuilder():
                 self.updatedSections[i].fileOffsetEnd = self.updatedSections[i].sectionEnd
 
 
-    def _wjw_gcd(self, a, b):  # wjw-add 7.1
+    # ------------------------------------------------------------
+    # Original helper functions before neutral renaming kept for reference.  # wjw-mod 2026-07-06
+    # ------------------------------------------------------------
+#     def _wjw_gcd(self, a, b):  # wjw-add 2026-07-06
+#         while b:
+#             a, b = b, a % b
+#         return abs(a)
+# 
+#     def _wjw_lcm(self, a, b):  # wjw-add 2026-07-06
+#         if a <= 0:
+#             return b
+#         if b <= 0:
+#             return a
+#         return abs(a // self._wjw_gcd(a, b) * b)
+# 
+#     def _wjw_compute_post_text_layout_alignment(self, text_file_end, text_va_end, max_align=64):  # wjw-add 2026-07-06
+#         """
+#         Compute a conservative alignment modulus for sections after .text.
+# 
+#         The delete-mode writer keeps the current compacted-layout model and adds
+#         tail padding to .text so that the net shift of later sections preserves
+#         their sh_addralign constraints.  We cap very large alignments because
+#         page-level PT_LOAD alignment is governed by p_offset/p_vaddr congruence,
+#         not by requiring deletion size to be a page multiple.
+#         """
+#         ELF = self.EP.elf
+#         align = 1
+# 
+#         try:
+#             for i in range(1, ELF.num_sections()):
+#                 sec = ELF.get_section(i)
+#                 sh_size = int(sec['sh_size'])
+#                 if sh_size <= 0:
+#                     continue
+# 
+#                 sh_addralign = int(sec['sh_addralign'] or 1)
+#                 if sh_addralign <= 1:
+#                     continue
+# 
+#                 # Use only reasonable section-level alignments.  Large page
+#                 # alignments would over-constrain code deletion and are handled
+#                 # by preserving p_vaddr/p_offset congruence.
+#                 if sh_addralign > max_align:
+#                     continue
+# 
+#                 sh_type = sec['sh_type']
+#                 sh_flags = int(sec['sh_flags'])
+#                 sh_offset = int(sec['sh_offset'])
+#                 sh_addr = int(sec['sh_addr'])
+# 
+#                 affected = False
+# 
+#                 if sh_type != 'SHT_NOBITS' and sh_offset >= text_file_end:
+#                     affected = True
+# 
+#                 # SHF_ALLOC == 0x2.
+#                 if (sh_flags & 0x2) and sh_addr >= text_va_end:
+#                     affected = True
+# 
+#                 if affected:
+#                     align = self._wjw_lcm(align, sh_addralign)
+#         except Exception as e:
+#             logging.warning("[wjw-align] failed to compute section alignment, fallback to 32: %s", str(e))
+#             align = max(align, 32)
+# 
+#         # SHT / common x86-64 data alignment safety floor.
+#         align = self._wjw_lcm(align, 8)
+#         align = self._wjw_lcm(align, 16)
+#         align = self._wjw_lcm(align, 32)
+# 
+#         if align > max_align:
+#             align = max_align
+# 
+#         logging.info("[wjw-align] post-.text layout alignment modulus: %d", align)
+#         return max(1, align)
+# 
+#     def _wjw_is_address_like_value(self, val):  # wjw-add 2026-07-06
+#         try:
+#             return val is not None and int(val) != 0 and self._is_mapped_va(int(val))
+#         except Exception:
+#             return False
+# 
+#     # ------------------------------------------------------------
+#     # Original _wjw_compute_fixup_new_ref_val kept for reference.  # wjw-mod 2026-07-06 fix10
+#     # ------------------------------------------------------------
+# #     def _wjw_compute_fixup_new_ref_val(self, FI, fallback_val):  # wjw-add 2026-07-06  # wjw-mod 2026-07-06 fix10 original kept commented
+# #         """
+# #         Recompute a fixup value using the final binaryBuilder VA mapping.
+# #
+# #         shrinkEngine computes FI.newRefVal before binaryBuilder adds tail padding
+# #         to preserve layout alignment.  If a fixup targets a mapped VA after
+# #         .text, that padding changes the final target address.  This helper keeps
+# #         code/data fixups consistent with the final emitted ELF layout.
+# #         """
+# #         shift_va = getattr(self, '_wjw_shift_va', None)
+# #         if shift_va is None:
+# #             return fallback_val
+# #
+# #         if not hasattr(FI, 'refTo'):
+# #             return fallback_val
+# #
+# #         try:
+# #             old_ref = int(FI.refTo)
+# #         except Exception:
+# #             return fallback_val
+# #
+# #         if not self._wjw_is_address_like_value(old_ref):
+# #             return fallback_val
+# #
+# #         new_ref = shift_va(old_ref)
+# #         if new_ref is None:
+# #             raise RuntimeError(
+# #                 "[wjw-fixup] fixup target falls into deleted range: refTo=0x%x" % old_ref
+# #             )
+# #
+# #         is_rela = bool(getattr(FI, 'isRela', False))
+# #         if is_rela:
+# #             old_src = int(getattr(FI, 'VA', 0))
+# #             new_src = shift_va(old_src)
+# #             if new_src is None:
+# #                 raise RuntimeError(
+# #                     "[wjw-fixup] fixup source falls into deleted range: VA=0x%x" % old_src
+# #                 )
+# #             return new_ref - new_src - int(FI.derefSz)
+# #
+# #         return new_ref
+# #
+# #     # ------------------------------------------------------------
+# #     # Original patchCodeSection kept for reference.  # wjw-mod 2026-07-06
+# #     # ------------------------------------------------------------
+# # #     def patchCodeSection(self, sectionChunk):  # wjw-mod 2026-07-06 original kept commented
+# # #         """
+# # #         Patches all collected fixups in .text section
+# # #         :param sectionChunk:
+# # #         :return:
+# # #         """
+# # #         # textBar = util.ProgressBar(len(self.randomizedBBContainer))
+# # #
+# # #         # ------------------------------------------------------------
+# # #         # Step 0) shrink 区域边界（原始 .text 布局里的 begin/end）
+# # #         # ------------------------------------------------------------
+# # #         textSection = sectionChunk
+# # #
+# # #         shrink_begin = self.EI.shrinkObjStartFromText
+# # #         shrink_end   = self.EI.shrinkObjStartFromText + self.EI.shrinkedObjSize
+# # #
+# # #         # test-for-find-bug
+# # #         text_emit_start = len(self.instBin)
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] text_size=0x%x shrink_begin=0x%x shrink_end=0x%x prefix=0x%x tail=0x%x",
+# # #             len(textSection),
+# # #             shrink_begin,
+# # #             shrink_end,
+# # #             shrink_begin,
+# # #             len(textSection) - shrink_end
+# # #         )
+# # #         # end
+# # #
+# # #         # delete 模式：拼 keptBB（按原始顺序最稳）
+# # #         kept = sorted(self.keptBBContainer, key=lambda b: b.offsetFromSection)
+# # #         textBar = util.ProgressBar(len(kept))
+# # #
+# # #         # ------------------------------------------------------------
+# # #         # helper: 在 [start,end) 区间内，按 fixup.offset 进行 “copy + patch”
+# # #         #   - copy 原始字节：textSection[pos:FI.offset]
+# # #         #   - patch fixup：struct.pack(derefSz, FI.newRefVal)
+# # #         #   - copy 尾巴：textSection[pos:end]
+# # #         #
+# # #         # 重要：这里使用的是“旧布局里的 offset”来从 textSection 取源字节；
+# # #         #       输出布局因为你顺序写 instBin，会自动前移填洞，所以不需要依赖 FI.newOffset。
+# # #         # ------------------------------------------------------------
+# # #         def emit_region_with_fixups(text_bytes, start, end, fixups, tag):
+# # #             if start >= end:
+# # #                 return
+# # #
+# # #             # 只取落在该区间的 fixup
+# # #             rel = []
+# # #             for FI in fixups:
+# # #                 if start <= FI.offset < end:
+# # #                     rel.append(FI)
+# # #
+# # #             if not rel:
+# # #                 self.instBin += textSection[start:end]
+# # #                 return
+# # #
+# # #             rel.sort(key=lambda x: x.offset)
+# # #
+# # #             pos = start
+# # #             for FI in rel:
+# # #                 # copy 非-fixup字节
+# # #                 self.instBin += text_bytes[pos:FI.offset]
+# # #
+# # #                 # patch fixup（直接用引擎计算好的 newRefVal）
+# # #                 if getattr(FI, "newRefVal", None) is None:
+# # #                     # 这类情况按你的语义通常是 bug：引擎没算出来
+# # #                     logging.warning("[%s] fixup has no newRefVal, keep original bytes @off=0x%x", tag, FI.offset)
+# # #                     self.instBin += textSection[FI.offset:FI.offset + FI.derefSz]
+# # #                 else:
+# # #                     try:
+# # #                         self.instBin += struct.pack(self.getFormat(FI.derefSz), FI.newRefVal)
+# # #                     except struct.error:
+# # #                         logging.critical("[%s] struct.pack failed: derefSz=%d newRefVal=%s at off=0x%x VA=0x%x",
+# # #                                         tag, FI.derefSz, str(FI.newRefVal), FI.offset, getattr(FI, "VA", 0))
+# # #                         sys.exit(1)
+# # #
+# # #                 pos = FI.offset + FI.derefSz
+# # #
+# # #             # copy 尾巴
+# # #             self.instBin += text_bytes[pos:end]
+# # #
+# # #         # ------------------------------------------------------------
+# # #         # Step 1) prefix：输出 [0, shrink_begin) 并处理 prefix_orphans
+# # #         # ------------------------------------------------------------
+# # #         # 你的 fixupsOrphan 覆盖了 prefix 和 tail，所以这里直接给它全部，emit_region_with_fixups 会过滤区间
+# # #         before_prefix = len(self.instBin)
+# # #         emit_region_with_fixups(textSection, 0, shrink_begin, self.fixupsOrphan, tag="OrphanPrefix")
+# # #         after_prefix = len(self.instBin)
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] OrphanPrefix emitted=0x%x expected=0x%x",
+# # #             after_prefix - before_prefix,
+# # #             shrink_begin
+# # #         )
+# # #
+# # #         if after_prefix - before_prefix != shrink_begin:
+# # #             raise RuntimeError(
+# # #                 "[TEXT-DEBUG] OrphanPrefix size mismatch: expected=0x%x actual=0x%x"
+# # #                 % (shrink_begin, after_prefix - before_prefix)
+# # #             )
+# # #
+# # #         # ------------------------------------------------------------
+# # #         # Step 2) shrink 区域：只拼 keptBB（删除洞 => 不写 deletedBB）
+# # #         #   - BB 内 fixup：用 BBL.Fixups（这些属于 fixupsInText 那套）
+# # #         #   - patch 位置用 (FI.offset - BBL.offsetFromSection) 最稳
+# # #         # ------------------------------------------------------------
+# # #         before_bbls = len(self.instBin)
+# # #         for BBL in kept:
+# # #             secOff = BBL.offsetFromSection
+# # #             bbl_bytes = textSection[secOff: secOff + BBL.size]
+# # #
+# # #             def dump_hex(tag, base_off, data, width=16):
+# # #                 for i in range(0, len(data), width):
+# # #                     chunk = data[i:i+width]
+# # #                     hexs = " ".join(f"{b:02x}" for b in chunk)
+# # #                     logging.info(
+# # #                         "%s [0x%06x] %s",
+# # #                         tag,
+# # #                         base_off + i,
+# # #                         hexs
+# # #                     )
+# # #
+# # #             # fixup 在 BBL 内的位置 -> (derefSz, newRefVal)
+# # #             fixups_in_bb = {}
+# # #             for FI in getattr(BBL, "Fixups", []):
+# # #                 off_in_bb = FI.offset - secOff  # 用 offset 而不是 VA，避免 base/段映射问题
+# # #
+# # #                 # 越界就跳过并告警（说明 fixup/BB 归属关系不一致）
+# # #                 if off_in_bb < 0 or off_in_bb + FI.derefSz > len(bbl_bytes):
+# # #                     logging.warning("[TextBB] fixup out of BBL range: FI.off=0x%x BBL.off=0x%x BBL.size=%d",
+# # #                                     FI.offset, secOff, BBL.size)
+# # #                     continue
+# # #
+# # #                 if getattr(FI, "newRefVal", None) is None:
+# # #                     logging.warning("[TextBB] fixup has no newRefVal, keep original: off=0x%x", FI.offset)
+# # #                     # 这里不放入 fixups_in_bb，意味着保持原字节
+# # #                     continue
+# # #
+# # #                 fixups_in_bb[off_in_bb] = (FI.derefSz, FI.newRefVal)
+# # #
+# # #             patched_bbl = bytearray()
+# # #
+# # #             pos = 0
+# # #             for off in sorted(fixups_in_bb.keys()):
+# # #                 patched_bbl += bbl_bytes[pos:off]
+# # #                 self.instBin += bbl_bytes[pos:off]
+# # #                 refSz, refVal = fixups_in_bb[off]
+# # #                 try:
+# # #                     patched_bbl += struct.pack(self.getFormat(refSz), refVal)
+# # #                     self.instBin += struct.pack(self.getFormat(refSz), refVal)
+# # #                 except struct.error:
+# # #                     logging.critical("[TextBB] struct.pack failed: derefSz=%d newRefVal=%s BBL.off=0x%x bbOff=0x%x",
+# # #                                     refSz, str(refVal), secOff, off)
+# # #                     sys.exit(1)
+# # #                 pos = off + refSz
+# # #
+# # #             patched_bbl += bbl_bytes[pos:]
+# # #             self.instBin += bbl_bytes[pos:]
+# # #
+# # #             logging.info("==== BBL DUMP (secOff=0x%x size=0x%x) ====", secOff, BBL.size)
+# # #             logging.info("---- ORIG ----")
+# # #             dump_hex("ORIG", secOff, bbl_bytes)
+# # #             logging.info("---- PATCHED ----")
+# # #             dump_hex("NEW ", secOff, patched_bbl)
+# # #             textBar += 1
+# # #
+# # #         textBar.finish()
+# # #         after_bbls = len(self.instBin)
+# # #         expected_kept = sum(BBL.size for BBL in kept)
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] KeptBBs emitted=0x%x expected=0x%x kept_count=%d",
+# # #             after_bbls - before_bbls,
+# # #             expected_kept,
+# # #             len(kept)
+# # #         )
+# # #
+# # #         if after_bbls - before_bbls != expected_kept:
+# # #             raise RuntimeError(
+# # #                 "[TEXT-DEBUG] KeptBBs size mismatch: expected=0x%x actual=0x%x"
+# # #                 % (expected_kept, after_bbls - before_bbls)
+# # #             )
+# # #
+# # #         # ------------------------------------------------------------
+# # #         # Step 3) tail：输出 [shrink_end, end) 并处理 tail_orphans
+# # #         #   - 直接 append 原始 tail，输出端自然前移填洞
+# # #         # ------------------------------------------------------------
+# # #         before_tail = len(self.instBin)
+# # #
+# # #         emit_region_with_fixups(textSection, shrink_end, len(textSection), self.fixupsOrphan, tag="OrphanTail")
+# # #
+# # #         after_tail = len(self.instBin)
+# # #
+# # #         expected_tail = len(textSection) - shrink_end
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] OrphanTail emitted=0x%x expected=0x%x",
+# # #             after_tail - before_tail,
+# # #             expected_tail
+# # #         )
+# # #
+# # #         if after_tail - before_tail != expected_tail:
+# # #             raise RuntimeError(
+# # #                 "[TEXT-DEBUG] OrphanTail size mismatch: expected=0x%x actual=0x%x"
+# # #                 % (expected_tail, after_tail - before_tail)
+# # #             )
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] TOTAL emitted=0x%x",
+# # #             after_tail - text_emit_start
+# # #         )
+# # #
+# # #
+# # #         # Fixme: Would be better if fixup could be updated at updateFixupRefs() of reorderEngine
+# # #         def updateRemainingFixups(FI, kind):
+# # #             if FI.refBB:
+# # #                 self.instBin += textSection[pos:FI.offset]
+# # #                 if not FI.isRela:  # Absolute value
+# # #                     FI.newRefVal = FI.newRefTo = FI.refBB.newVA
+# # #                 else:  # Relative value
+# # #                     FI.newRefTo = FI.refBB.newVA
+# # #                     FI.newRefVal = FI.newRefTo - FI.VA - FI.derefSz
+# # #                 self.instBin += struct.pack(self.getFormat(FI.derefSz), FI.newRefVal)
+# # #                 logging.debug("[%s Fixup] 0x%x->0x%x@0x%x (BBVA: 0x%x->0x%x)" %
+# # #                              (kind, FI.derefVal, FI.newRefVal, FI.VA, FI.refBB.VA, FI.refBB.newVA))
+# # #
+# # #             else:
+# # #                 self.instBin += textSection[pos:FI.offset + FI.derefSz]
+# # #                 logging.debug("[%s Fixup] Not updated: 0x%x (%s)" % (kind, FI.derefVal, FI.target))
+# # #
+# # #
+# #
+# #     # ------------------------------------------------------------
+# #     # Previous patchCodeSection kept for reference.  # wjw-mod 2026-07-06 fix3
+# #     # ------------------------------------------------------------
+# # #     def patchCodeSection(self, sectionChunk):  # wjw-mod 2026-07-06  # wjw-mod 2026-07-06 fix3 original kept commented
+# # #         """
+# # #         Patches all collected fixups in .text section
+# # #         :param sectionChunk:
+# # #         :return:
+# # #         """
+# # #         # textBar = util.ProgressBar(len(self.randomizedBBContainer))
+# # #
+# # #         # ------------------------------------------------------------
+# # #         # Step 0) shrink 区域边界（原始 .text 布局里的 begin/end）
+# # #         # ------------------------------------------------------------
+# # #         textSection = sectionChunk
+# # #
+# # #         shrink_begin = self.EI.shrinkObjStartFromText
+# # #         shrink_end   = self.EI.shrinkObjStartFromText + self.EI.shrinkedObjSize
+# # #
+# # #         # test-for-find-bug
+# # #         text_emit_start = len(self.instBin)
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] text_size=0x%x shrink_begin=0x%x shrink_end=0x%x prefix=0x%x tail=0x%x",
+# # #             len(textSection),
+# # #             shrink_begin,
+# # #             shrink_end,
+# # #             shrink_begin,
+# # #             len(textSection) - shrink_end
+# # #         )
+# # #         # end
+# # #
+# # #         # delete 模式：拼 keptBB（按原始顺序最稳）
+# # #         kept = sorted(self.keptBBContainer, key=lambda b: b.offsetFromSection)
+# # #         textBar = util.ProgressBar(len(kept))
+# # #
+# # #         # ------------------------------------------------------------
+# # #         # helper: 在 [start,end) 区间内，按 fixup.offset 进行 “copy + patch”
+# # #         #   - copy 原始字节：textSection[pos:FI.offset]
+# # #         #   - patch fixup：struct.pack(derefSz, FI.newRefVal)
+# # #         #   - copy 尾巴：textSection[pos:end]
+# # #         #
+# # #         # 重要：这里使用的是“旧布局里的 offset”来从 textSection 取源字节；
+# # #         #       输出布局因为你顺序写 instBin，会自动前移填洞，所以不需要依赖 FI.newOffset。
+# # #         # ------------------------------------------------------------
+# # #         def emit_region_with_fixups(text_bytes, start, end, fixups, tag):
+# # #             if start >= end:
+# # #                 return
+# # #
+# # #             # 只取落在该区间的 fixup
+# # #             rel = []
+# # #             for FI in fixups:
+# # #                 if start <= FI.offset < end:
+# # #                     rel.append(FI)
+# # #
+# # #             if not rel:
+# # #                 self.instBin += textSection[start:end]
+# # #                 return
+# # #
+# # #             rel.sort(key=lambda x: x.offset)
+# # #
+# # #             pos = start
+# # #             for FI in rel:
+# # #                 # copy 非-fixup字节
+# # #                 self.instBin += text_bytes[pos:FI.offset]
+# # #
+# # #                 # patch fixup（直接用引擎计算好的 newRefVal）
+# # #                 if getattr(FI, "newRefVal", None) is None:
+# # #                     # 这类情况按你的语义通常是 bug：引擎没算出来
+# # #                     logging.warning("[%s] fixup has no newRefVal, keep original bytes @off=0x%x", tag, FI.offset)
+# # #                     self.instBin += textSection[FI.offset:FI.offset + FI.derefSz]
+# # #                 else:
+# # #                     try:
+# # #                         newRefVal = self._wjw_compute_fixup_new_ref_val(FI, FI.newRefVal)
+# # #                         self.instBin += struct.pack(self.getFormat(FI.derefSz), newRefVal)
+# # #                     except struct.error:
+# # #                         logging.critical("[%s] struct.pack failed: derefSz=%d newRefVal=%s at off=0x%x VA=0x%x",
+# # #                                         tag, FI.derefSz, str(FI.newRefVal), FI.offset, getattr(FI, "VA", 0))
+# # #                         sys.exit(1)
+# # #
+# # #                 pos = FI.offset + FI.derefSz
+# # #
+# # #             # copy 尾巴
+# # #             self.instBin += text_bytes[pos:end]
+# # #
+# # #         # ------------------------------------------------------------
+# # #         # Step 1) prefix：输出 [0, shrink_begin) 并处理 prefix_orphans
+# # #         # ------------------------------------------------------------
+# # #         # 你的 fixupsOrphan 覆盖了 prefix 和 tail，所以这里直接给它全部，emit_region_with_fixups 会过滤区间
+# # #         before_prefix = len(self.instBin)
+# # #         emit_region_with_fixups(textSection, 0, shrink_begin, self.fixupsOrphan, tag="OrphanPrefix")
+# # #         after_prefix = len(self.instBin)
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] OrphanPrefix emitted=0x%x expected=0x%x",
+# # #             after_prefix - before_prefix,
+# # #             shrink_begin
+# # #         )
+# # #
+# # #         if after_prefix - before_prefix != shrink_begin:
+# # #             raise RuntimeError(
+# # #                 "[TEXT-DEBUG] OrphanPrefix size mismatch: expected=0x%x actual=0x%x"
+# # #                 % (shrink_begin, after_prefix - before_prefix)
+# # #             )
+# # #
+# # #         # ------------------------------------------------------------
+# # #         # Step 2) shrink 区域：只拼 keptBB（删除洞 => 不写 deletedBB）
+# # #         #   - BB 内 fixup：用 BBL.Fixups（这些属于 fixupsInText 那套）
+# # #         #   - patch 位置用 (FI.offset - BBL.offsetFromSection) 最稳
+# # #         # ------------------------------------------------------------
+# # #         before_bbls = len(self.instBin)
+# # #         for BBL in kept:
+# # #             secOff = BBL.offsetFromSection
+# # #             bbl_bytes = textSection[secOff: secOff + BBL.size]
+# # #
+# # #             def dump_hex(tag, base_off, data, width=16):
+# # #                 for i in range(0, len(data), width):
+# # #                     chunk = data[i:i+width]
+# # #                     hexs = " ".join(f"{b:02x}" for b in chunk)
+# # #                     logging.info(
+# # #                         "%s [0x%06x] %s",
+# # #                         tag,
+# # #                         base_off + i,
+# # #                         hexs
+# # #                     )
+# # #
+# # #             # fixup 在 BBL 内的位置 -> (derefSz, newRefVal)
+# # #             fixups_in_bb = {}
+# # #             for FI in getattr(BBL, "Fixups", []):
+# # #                 off_in_bb = FI.offset - secOff  # 用 offset 而不是 VA，避免 base/段映射问题
+# # #
+# # #                 # 越界就跳过并告警（说明 fixup/BB 归属关系不一致）
+# # #                 if off_in_bb < 0 or off_in_bb + FI.derefSz > len(bbl_bytes):
+# # #                     logging.warning("[TextBB] fixup out of BBL range: FI.off=0x%x BBL.off=0x%x BBL.size=%d",
+# # #                                     FI.offset, secOff, BBL.size)
+# # #                     continue
+# # #
+# # #                 if getattr(FI, "newRefVal", None) is None:
+# # #                     logging.warning("[TextBB] fixup has no newRefVal, keep original: off=0x%x", FI.offset)
+# # #                     # 这里不放入 fixups_in_bb，意味着保持原字节
+# # #                     continue
+# # #
+# # #                 newRefVal = self._wjw_compute_fixup_new_ref_val(FI, FI.newRefVal)
+# # #                 fixups_in_bb[off_in_bb] = (FI.derefSz, newRefVal)
+# # #
+# # #             patched_bbl = bytearray()
+# # #
+# # #             pos = 0
+# # #             for off in sorted(fixups_in_bb.keys()):
+# # #                 patched_bbl += bbl_bytes[pos:off]
+# # #                 self.instBin += bbl_bytes[pos:off]
+# # #                 refSz, refVal = fixups_in_bb[off]
+# # #                 try:
+# # #                     patched_bbl += struct.pack(self.getFormat(refSz), refVal)
+# # #                     self.instBin += struct.pack(self.getFormat(refSz), refVal)
+# # #                 except struct.error:
+# # #                     logging.critical("[TextBB] struct.pack failed: derefSz=%d newRefVal=%s BBL.off=0x%x bbOff=0x%x",
+# # #                                     refSz, str(refVal), secOff, off)
+# # #                     sys.exit(1)
+# # #                 pos = off + refSz
+# # #
+# # #             patched_bbl += bbl_bytes[pos:]
+# # #             self.instBin += bbl_bytes[pos:]
+# # #
+# # #             logging.info("==== BBL DUMP (secOff=0x%x size=0x%x) ====", secOff, BBL.size)
+# # #             logging.info("---- ORIG ----")
+# # #             dump_hex("ORIG", secOff, bbl_bytes)
+# # #             logging.info("---- PATCHED ----")
+# # #             dump_hex("NEW ", secOff, patched_bbl)
+# # #             textBar += 1
+# # #
+# # #         textBar.finish()
+# # #         after_bbls = len(self.instBin)
+# # #         expected_kept = sum(BBL.size for BBL in kept)
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] KeptBBs emitted=0x%x expected=0x%x kept_count=%d",
+# # #             after_bbls - before_bbls,
+# # #             expected_kept,
+# # #             len(kept)
+# # #         )
+# # #
+# # #         if after_bbls - before_bbls != expected_kept:
+# # #             raise RuntimeError(
+# # #                 "[TEXT-DEBUG] KeptBBs size mismatch: expected=0x%x actual=0x%x"
+# # #                 % (expected_kept, after_bbls - before_bbls)
+# # #             )
+# # #
+# # #         # ------------------------------------------------------------
+# # #         # Step 3) tail：输出 [shrink_end, end) 并处理 tail_orphans
+# # #         #   - 直接 append 原始 tail，输出端自然前移填洞
+# # #         # ------------------------------------------------------------
+# # #         before_tail = len(self.instBin)
+# # #
+# # #         emit_region_with_fixups(textSection, shrink_end, len(textSection), self.fixupsOrphan, tag="OrphanTail")
+# # #
+# # #         after_tail = len(self.instBin)
+# # #
+# # #         expected_tail = len(textSection) - shrink_end
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] OrphanTail emitted=0x%x expected=0x%x",
+# # #             after_tail - before_tail,
+# # #             expected_tail
+# # #         )
+# # #
+# # #         if after_tail - before_tail != expected_tail:
+# # #             raise RuntimeError(
+# # #                 "[TEXT-DEBUG] OrphanTail size mismatch: expected=0x%x actual=0x%x"
+# # #                 % (expected_tail, after_tail - before_tail)
+# # #             )
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] TOTAL emitted=0x%x",
+# # #             after_tail - text_emit_start
+# # #         )
+# # #
+# # #
+# # #         # Fixme: Would be better if fixup could be updated at updateFixupRefs() of reorderEngine
+# # #         def updateRemainingFixups(FI, kind):
+# # #             if FI.refBB:
+# # #                 self.instBin += textSection[pos:FI.offset]
+# # #                 if not FI.isRela:  # Absolute value
+# # #                     FI.newRefVal = FI.newRefTo = FI.refBB.newVA
+# # #                 else:  # Relative value
+# # #                     FI.newRefTo = FI.refBB.newVA
+# # #                     FI.newRefVal = FI.newRefTo - FI.VA - FI.derefSz
+# # #                 self.instBin += struct.pack(self.getFormat(FI.derefSz), FI.newRefVal)
+# # #                 logging.debug("[%s Fixup] 0x%x->0x%x@0x%x (BBVA: 0x%x->0x%x)" %
+# # #                              (kind, FI.derefVal, FI.newRefVal, FI.VA, FI.refBB.VA, FI.refBB.newVA))
+# # #
+# # #             else:
+# # #                 self.instBin += textSection[pos:FI.offset + FI.derefSz]
+# # #                 logging.debug("[%s Fixup] Not updated: 0x%x (%s)" % (kind, FI.derefVal, FI.target))
+# # #
+# # #
+# # #     # ------------------------------------------------------------
+# # #     # Original patchDataSection kept for reference.  # wjw-mod 2026-07-06
+# # #     # ------------------------------------------------------------
+# # # #     def patchDataSection(self, sectionChunk, fixups):  # wjw-mod 2026-07-06 original kept commented
+# # # #         """
+# # # #         Patches all collected fixups in .rodata/.data/.data.rel.ro section
+# # # #         :param sectionChunk:
+# # # #         :param fixups:
+# # # #         :return:
+# # # #         """
+# # # #
+# # # #         # Step 1) Check if any fixupData exists
+# # # #         if fixups:
+# # # #             dataBar = util.ProgressBar(len(fixups))
+# # # #             fixups = sorted(fixups, key=lambda F: F.offset)
+# # # #
+# # # #         # Step 2) Initialize the first fixup offset in the section
+# # # #         pos = fixups[0].offset if fixups else 0
+# # # #
+# # # #         # Step 3) Copy all data until the first fixup appears if any
+# # # #         self.instBin += sectionChunk[:pos]
+# # # #
+# # # #         # Step 4) The fixups to be patched might not be continuous
+# # # #         #         Hence take care of non-fixup data during updates
+# # # #         if fixups:
+# # # #             for i, FI in enumerate(fixups):
+# # # #                 # newRefVals are already computed from performReorder()
+# # # #                 refSz, newRefVal = FI.derefSz, FI.newRefVal
+# # # #                 self.instBin += struct.pack(self.getFormat(refSz), newRefVal)
+# # # #                 pos += refSz
+# # # #                 if i < len(fixups) - 1 and fixups[i + 1].offset > pos:
+# # # #                     nextFixupOffset = fixups[i + 1].offset
+# # # #                     self.instBin += sectionChunk[pos:nextFixupOffset]
+# # # #                     pos = nextFixupOffset
+# # # #                 dataBar += 1
+# # # #             dataBar.finish()
+# # # #
+# # # #         # Step 5) The last remaining data to maintain intact if any
+# # # #         self.instBin += sectionChunk[pos:]
+# # # #
+# # #
+# #
+# #     # ------------------------------------------------------------
+# #     # Original patchCodeSection kept for reference.  # wjw-mod 2026-07-06 fix7
+# #     # ------------------------------------------------------------
+# # #     def patchCodeSection(self, sectionChunk):  # wjw-mod 2026-07-06 fix4  # wjw-mod 2026-07-06 fix7 original kept commented
+# # #         """
+# # #         Patch .text in delete mode using a unified text-fixup view.
+# # #
+# # #         Fix3:
+# # #         - Prefix/tail must not be patched only with fixupsOrphan.
+# # #         - Kept-BB regions must not rely only on BBL.Fixups.
+# # #         - All emitted .text regions are patched from the union of:
+# # #           self.fixupsInText, self.fixupsOrphan, self.fixupsSpecial, and BBL.Fixups.
+# # #         - Address-like fixups are recomputed with the final padding-aware VA map.
+# # #         """
+# # #         textSection = sectionChunk
+# # #
+# # #         shrink_begin = self.EI.shrinkObjStartFromText
+# # #         shrink_end = self.EI.shrinkObjStartFromText + self.EI.shrinkedObjSize
+# # #
+# # #         text_emit_start = len(self.instBin)
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] text_size=0x%x shrink_begin=0x%x shrink_end=0x%x prefix=0x%x tail=0x%x",
+# # #             len(textSection),
+# # #             shrink_begin,
+# # #             shrink_end,
+# # #             shrink_begin,
+# # #             len(textSection) - shrink_end,
+# # #         )
+# # #
+# # #         kept = sorted(self.keptBBContainer, key=lambda b: b.offsetFromSection)
+# # #         textBar = util.ProgressBar(len(kept))
+# # #
+# # #         def _fixup_key(FI):  # wjw-add 2026-07-06 fix3
+# # #             return (
+# # #                 int(getattr(FI, "offset", -1)),
+# # #                 int(getattr(FI, "derefSz", 0)),
+# # #                 int(getattr(FI, "VA", -1)),
+# # #             )
+# # #
+# # #         def _fixup_score(FI):  # wjw-add 2026-07-06 fix3
+# # #             score = 0
+# # #             if getattr(FI, "newRefVal", None) is not None:
+# # #                 score += 8
+# # #             if getattr(FI, "refBB", None) is not None:
+# # #                 score += 4
+# # #             if hasattr(FI, "refTo") and self._wjw_is_address_like_value(getattr(FI, "refTo", 0)):
+# # #                 score += 2
+# # #             if getattr(FI, "target", None):
+# # #                 score += 1
+# # #             return score
+# # #
+# # #         def collect_all_text_fixups():  # wjw-add 2026-07-06 fix3
+# # #             """
+# # #             Collect every known .text fixup source.
+# # #
+# # #             The previous implementation patched prefix/tail with only
+# # #             fixupsOrphan and patched kept BBs with only BBL.Fixups.  That misses
+# # #             ordinary .text fixups that are not attached to BBL.Fixups or are
+# # #             located before shrink_begin, such as C++ global constructor calls.
+# # #             """
+# # #             candidates = []
+# # #
+# # #             for attr in ("fixupsInText", "fixupsOrphan", "fixupsSpecial"):
+# # #                 for FI in getattr(self, attr, []) or []:
+# # #                     candidates.append(FI)
+# # #
+# # #             for BBL in kept:
+# # #                 for FI in getattr(BBL, "Fixups", []) or []:
+# # #                     candidates.append(FI)
+# # #
+# # #             best = {}
+# # #             for FI in candidates:
+# # #                 try:
+# # #                     off = int(getattr(FI, "offset"))
+# # #                     deref_sz = int(getattr(FI, "derefSz"))
+# # #                 except Exception:
+# # #                     continue
+# # #
+# # #                 if off < 0 or deref_sz <= 0:
+# # #                     continue
+# # #
+# # #                 if off + deref_sz > len(textSection):
+# # #                     logging.warning(
+# # #                         "[TextFixup] skip out-of-.text fixup: off=0x%x size=%d text_size=0x%x",
+# # #                         off,
+# # #                         deref_sz,
+# # #                         len(textSection),
+# # #                     )
+# # #                     continue
+# # #
+# # #                 key = _fixup_key(FI)
+# # #                 old = best.get(key)
+# # #                 if old is None or _fixup_score(FI) > _fixup_score(old):
+# # #                     best[key] = FI
+# # #
+# # #             out = sorted(best.values(), key=lambda x: (int(x.offset), int(x.derefSz)))
+# # #             logging.info("[TEXT-DEBUG] unified text fixups: %d", len(out))
+# # #             return out
+# # #
+# # #         all_text_fixups = collect_all_text_fixups()
+# # #
+# # #         def get_fixups_for_region(start, end):  # wjw-add 2026-07-06 fix3
+# # #             rel = []
+# # #             for FI in all_text_fixups:
+# # #                 off = int(FI.offset)
+# # #                 deref_sz = int(FI.derefSz)
+# # #                 if start <= off and off + deref_sz <= end:
+# # #                     rel.append(FI)
+# # #             rel.sort(key=lambda x: (int(x.offset), int(x.derefSz)))
+# # #             return rel
+# # #
+# # #         def compute_text_fixup_value(FI, tag):  # wjw-add 2026-07-06 fix3
+# # #             fallback = getattr(FI, "newRefVal", None)
+# # #             newRefVal = self._wjw_compute_fixup_new_ref_val(FI, fallback)
+# # #
+# # #             if newRefVal is None:
+# # #                 # If this is not an address-like fixup and reorderEngine did not
+# # #                 # compute a replacement value, preserving original bytes is safer
+# # #                 # than inventing a value.  For address-like fixups,
+# # #                 # _wjw_compute_fixup_new_ref_val either returns a value or raises.
+# # #                 logging.warning(
+# # #                     "[%s] fixup has no computed value; keep original bytes: off=0x%x VA=0x%x target=%s",
+# # #                     tag,
+# # #                     int(getattr(FI, "offset", 0)),
+# # #                     int(getattr(FI, "VA", 0)),
+# # #                     str(getattr(FI, "target", "")),
+# # #                 )
+# # #                 return None
+# # #
+# # #             return newRefVal
+# # #
+# # #         patch_stats = {  # wjw-add 2026-07-06 fix4
+# # #             "patched": 0,
+# # #             "unchanged": 0,
+# # #             "kept_original": 0,
+# # #             "overlap_skipped": 0,
+# # #         }
+# # #
+# # #         def emit_region_with_fixups(start, end, tag):  # wjw-add 2026-07-06 fix3
+# # #             if start >= end:
+# # #                 return 0
+# # #
+# # #             rel = get_fixups_for_region(start, end)
+# # #             if not rel:
+# # #                 self.instBin += textSection[start:end]
+# # #                 return end - start
+# # #
+# # #             pos = start
+# # #             emitted = 0
+# # #             last_fixup_end = start
+# # #
+# # #             for FI in rel:
+# # #                 off = int(FI.offset)
+# # #                 deref_sz = int(FI.derefSz)
+# # #
+# # #                 if off < pos:
+# # #                     patch_stats["overlap_skipped"] += 1  # wjw-add 2026-07-06 fix4
+# # #                     # Verbose per-fixup logging is intentionally disabled for benchmark performance.  # wjw-mod 2026-07-06 fix6
+# # #                     # Re-enable this block only when debugging individual .text fixups.  # wjw-mod 2026-07-06 fix6
+# # #                     # logging.debug(  # wjw-mod 2026-07-06 fix4 original kept commented; wjw-mod 7.1 fix6
+# # #                     #     "[%s] overlapping text fixup skipped: off=0x%x pos=0x%x size=%d",
+# # #                     #     tag,
+# # #                     #     off,
+# # #                     #     pos,
+# # #                     #     deref_sz,
+# # #                     # )
+# # #                     continue
+# # #
+# # #                 self.instBin += textSection[pos:off]
+# # #                 emitted += off - pos
+# # #
+# # #                 newRefVal = compute_text_fixup_value(FI, tag)
+# # #                 if newRefVal is None:
+# # #                     patch_stats["kept_original"] += 1  # wjw-add 2026-07-06 fix4
+# # #                     self.instBin += textSection[off:off + deref_sz]
+# # #                 else:
+# # #                     try:
+# # #                         new_bytes = struct.pack(self.getFormat(deref_sz), newRefVal)
+# # #                     except struct.error:
+# # #                         logging.critical(
+# # #                             "[%s] struct.pack failed: derefSz=%d newRefVal=%s off=0x%x VA=0x%x",
+# # #                             tag,
+# # #                             deref_sz,
+# # #                             str(newRefVal),
+# # #                             off,
+# # #                             int(getattr(FI, "VA", 0)),
+# # #                         )
+# # #                         raise
+# # #
+# # #                     self.instBin += new_bytes
+# # #
+# # #                     old_bytes = textSection[off:off + deref_sz]
+# # #                     if old_bytes != new_bytes:
+# # #                         patch_stats["patched"] += 1  # wjw-add 2026-07-06 fix4
+# # #                         # Verbose per-fixup logging is intentionally disabled for benchmark performance.  # wjw-mod 2026-07-06 fix6
+# # #                         # Re-enable this block only when debugging individual .text fixups.  # wjw-mod 2026-07-06 fix6
+# # #                         # logging.debug(  # wjw-mod 2026-07-06 fix4 original kept commented; wjw-mod 7.1 fix6
+# # #                         #     "[%s] patch text fixup off=0x%x VA=0x%x size=%d old=%s new=%s target=%s",
+# # #                         #     tag,
+# # #                         #     off,
+# # #                         #     int(getattr(FI, "VA", 0)),
+# # #                         #     deref_sz,
+# # #                         #     old_bytes.hex(),
+# # #                         #     new_bytes.hex(),
+# # #                         #     str(getattr(FI, "target", "")),
+# # #                         # )
+# # #                     else:
+# # #                         patch_stats["unchanged"] += 1  # wjw-add 2026-07-06 fix4
+# # #
+# # #                 emitted += deref_sz
+# # #                 pos = off + deref_sz
+# # #                 last_fixup_end = pos
+# # #
+# # #             self.instBin += textSection[pos:end]
+# # #             emitted += end - pos
+# # #             return emitted
+# # #
+# # #         # Step 1) prefix: [0, shrink_begin)
+# # #         before_prefix = len(self.instBin)
+# # #         emitted_prefix = emit_region_with_fixups(0, shrink_begin, tag="TextPrefix")
+# # #         after_prefix = len(self.instBin)
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] TextPrefix emitted=0x%x expected=0x%x",
+# # #             after_prefix - before_prefix,
+# # #             shrink_begin,
+# # #         )
+# # #
+# # #         if after_prefix - before_prefix != shrink_begin or emitted_prefix != shrink_begin:
+# # #             raise RuntimeError(
+# # #                 "[TEXT-DEBUG] TextPrefix size mismatch: expected=0x%x actual=0x%x emitted=0x%x"
+# # #                 % (shrink_begin, after_prefix - before_prefix, emitted_prefix)
+# # #             )
+# # #
+# # #         # Step 2) kept BBs in shrink area.
+# # #         before_bbls = len(self.instBin)
+# # #
+# # #         for BBL in kept:
+# # #             secOff = int(BBL.offsetFromSection)
+# # #             secEnd = secOff + int(BBL.size)
+# # #
+# # #             if secOff < shrink_begin or secEnd > shrink_end:
+# # #                 logging.warning(
+# # #                     "[TextBB] kept BB outside shrink object range: [0x%x,0x%x), shrink=[0x%x,0x%x)",
+# # #                     secOff,
+# # #                     secEnd,
+# # #                     shrink_begin,
+# # #                     shrink_end,
+# # #                 )
+# # #
+# # #             emitted = emit_region_with_fixups(secOff, secEnd, tag="TextBB")
+# # #             if emitted != int(BBL.size):
+# # #                 raise RuntimeError(
+# # #                     "[TEXT-DEBUG] TextBB size mismatch at off=0x%x: expected=0x%x emitted=0x%x"
+# # #                     % (secOff, int(BBL.size), emitted)
+# # #                 )
+# # #
+# # #             textBar += 1
+# # #
+# # #         textBar.finish()
+# # #
+# # #         after_bbls = len(self.instBin)
+# # #         expected_kept = sum(int(BBL.size) for BBL in kept)
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] KeptBBs emitted=0x%x expected=0x%x kept_count=%d",
+# # #             after_bbls - before_bbls,
+# # #             expected_kept,
+# # #             len(kept),
+# # #         )
+# # #
+# # #         if after_bbls - before_bbls != expected_kept:
+# # #             raise RuntimeError(
+# # #                 "[TEXT-DEBUG] KeptBBs size mismatch: expected=0x%x actual=0x%x"
+# # #                 % (expected_kept, after_bbls - before_bbls)
+# # #             )
+# # #
+# # #         # Step 3) tail: [shrink_end, len(.text))
+# # #         before_tail = len(self.instBin)
+# # #         expected_tail = len(textSection) - shrink_end
+# # #         emitted_tail = emit_region_with_fixups(shrink_end, len(textSection), tag="TextTail")
+# # #         after_tail = len(self.instBin)
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] TextTail emitted=0x%x expected=0x%x",
+# # #             after_tail - before_tail,
+# # #             expected_tail,
+# # #         )
+# # #
+# # #         if after_tail - before_tail != expected_tail or emitted_tail != expected_tail:
+# # #             raise RuntimeError(
+# # #                 "[TEXT-DEBUG] TextTail size mismatch: expected=0x%x actual=0x%x emitted=0x%x"
+# # #                 % (expected_tail, after_tail - before_tail, emitted_tail)
+# # #             )
+# # #
+# # #         logging.info(  # wjw-add 2026-07-06 fix4
+# # #             "[TEXT-DEBUG] text fixup summary: patched=%d unchanged=%d kept_original=%d overlap_skipped=%d",
+# # #             patch_stats["patched"],
+# # #             patch_stats["unchanged"],
+# # #             patch_stats["kept_original"],
+# # #             patch_stats["overlap_skipped"],
+# # #         )
+# # #
+# # #         text_tail_padding = int(getattr(self, "_wjw_text_tail_padding", 0) or 0)
+# # #         if text_tail_padding:
+# # #             logging.info("[wjw-align] append .text tail NOP padding: 0x%x", text_tail_padding)
+# # #             self.instBin += b"\x90" * text_tail_padding
+# # #
+# # #         logging.info(
+# # #             "[TEXT-DEBUG] TOTAL emitted=0x%x padding=0x%x final_text_emit=0x%x",
+# # #             after_tail - text_emit_start,
+# # #             text_tail_padding,
+# # #             len(self.instBin) - text_emit_start,
+# # #         )
+# # #
+# #
+
+    def _gcd_int(self, a, b):  # wjw-add 2026-07-06
         while b:
             a, b = b, a % b
         return abs(a)
 
-    def _wjw_lcm(self, a, b):  # wjw-add 7.1
+    def _lcm_int(self, a, b):  # wjw-add 2026-07-06
         if a <= 0:
             return b
         if b <= 0:
             return a
-        return abs(a // self._wjw_gcd(a, b) * b)
+        return abs(a // self._gcd_int(a, b) * b)
 
-    def _wjw_compute_post_text_layout_alignment(self, text_file_end, text_va_end, max_align=64):  # wjw-add 7.1
+    def _compute_post_text_layout_alignment(self, text_file_end, text_va_end, max_align=64):  # wjw-add 2026-07-06
         """
         Compute a conservative alignment modulus for sections after .text.
 
@@ -172,32 +1132,32 @@ class BinaryBuilder():
                     affected = True
 
                 if affected:
-                    align = self._wjw_lcm(align, sh_addralign)
+                    align = self._lcm_int(align, sh_addralign)
         except Exception as e:
-            logging.warning("[wjw-align] failed to compute section alignment, fallback to 32: %s", str(e))
+            logging.warning("[layout-align] failed to compute section alignment, fallback to 32: %s", str(e))
             align = max(align, 32)
 
         # SHT / common x86-64 data alignment safety floor.
-        align = self._wjw_lcm(align, 8)
-        align = self._wjw_lcm(align, 16)
-        align = self._wjw_lcm(align, 32)
+        align = self._lcm_int(align, 8)
+        align = self._lcm_int(align, 16)
+        align = self._lcm_int(align, 32)
 
         if align > max_align:
             align = max_align
 
-        logging.info("[wjw-align] post-.text layout alignment modulus: %d", align)
+        logging.info("[layout-align] post-.text layout alignment modulus: %d", align)
         return max(1, align)
 
-    def _wjw_is_address_like_value(self, val):  # wjw-add 7.1
+    def _is_address_like_value(self, val):  # wjw-add 2026-07-06
         try:
             return val is not None and int(val) != 0 and self._is_mapped_va(int(val))
         except Exception:
             return False
 
     # ------------------------------------------------------------
-    # Original _wjw_compute_fixup_new_ref_val kept for reference.  # wjw-mod 7.1 fix10
+    # Original _compute_fixup_new_ref_value kept for reference.  # wjw-mod 2026-07-06 fix10
     # ------------------------------------------------------------
-#     def _wjw_compute_fixup_new_ref_val(self, FI, fallback_val):  # wjw-add 7.1  # wjw-mod 7.1 fix10 original kept commented
+#     def _compute_fixup_new_ref_value(self, FI, fallback_val):  # wjw-add 2026-07-06  # wjw-mod 2026-07-06 fix10 original kept commented
 #         """
 #         Recompute a fixup value using the final binaryBuilder VA mapping.
 #
@@ -206,7 +1166,7 @@ class BinaryBuilder():
 #         .text, that padding changes the final target address.  This helper keeps
 #         code/data fixups consistent with the final emitted ELF layout.
 #         """
-#         shift_va = getattr(self, '_wjw_shift_va', None)
+#         shift_va = getattr(self, '_delete_shift_va', None)
 #         if shift_va is None:
 #             return fallback_val
 #
@@ -218,13 +1178,13 @@ class BinaryBuilder():
 #         except Exception:
 #             return fallback_val
 #
-#         if not self._wjw_is_address_like_value(old_ref):
+#         if not self._is_address_like_value(old_ref):
 #             return fallback_val
 #
 #         new_ref = shift_va(old_ref)
 #         if new_ref is None:
 #             raise RuntimeError(
-#                 "[wjw-fixup] fixup target falls into deleted range: refTo=0x%x" % old_ref
+#                 "[fixup] fixup target falls into deleted range: refTo=0x%x" % old_ref
 #             )
 #
 #         is_rela = bool(getattr(FI, 'isRela', False))
@@ -233,16 +1193,16 @@ class BinaryBuilder():
 #             new_src = shift_va(old_src)
 #             if new_src is None:
 #                 raise RuntimeError(
-#                     "[wjw-fixup] fixup source falls into deleted range: VA=0x%x" % old_src
+#                     "[fixup] fixup source falls into deleted range: VA=0x%x" % old_src
 #                 )
 #             return new_ref - new_src - int(FI.derefSz)
 #
 #         return new_ref
 #
 #     # ------------------------------------------------------------
-#     # Original patchCodeSection kept for reference.  # wjw-mod 7.1
+#     # Original patchCodeSection kept for reference.  # wjw-mod 2026-07-06
 #     # ------------------------------------------------------------
-# #     def patchCodeSection(self, sectionChunk):  # wjw-mod 7.1 original kept commented
+# #     def patchCodeSection(self, sectionChunk):  # wjw-mod 2026-07-06 original kept commented
 # #         """
 # #         Patches all collected fixups in .text section
 # #         :param sectionChunk:
@@ -474,9 +1434,9 @@ class BinaryBuilder():
 # #
 #
 #     # ------------------------------------------------------------
-#     # Previous patchCodeSection kept for reference.  # wjw-mod 7.1 fix3
+#     # Previous patchCodeSection kept for reference.  # wjw-mod 2026-07-06 fix3
 #     # ------------------------------------------------------------
-# #     def patchCodeSection(self, sectionChunk):  # wjw-mod 7.1  # wjw-mod 7.1 fix3 original kept commented
+# #     def patchCodeSection(self, sectionChunk):  # wjw-mod 2026-07-06  # wjw-mod 2026-07-06 fix3 original kept commented
 # #         """
 # #         Patches all collected fixups in .text section
 # #         :param sectionChunk:
@@ -546,7 +1506,7 @@ class BinaryBuilder():
 # #                     self.instBin += textSection[FI.offset:FI.offset + FI.derefSz]
 # #                 else:
 # #                     try:
-# #                         newRefVal = self._wjw_compute_fixup_new_ref_val(FI, FI.newRefVal)
+# #                         newRefVal = self._compute_fixup_new_ref_value(FI, FI.newRefVal)
 # #                         self.instBin += struct.pack(self.getFormat(FI.derefSz), newRefVal)
 # #                     except struct.error:
 # #                         logging.critical("[%s] struct.pack failed: derefSz=%d newRefVal=%s at off=0x%x VA=0x%x",
@@ -614,7 +1574,7 @@ class BinaryBuilder():
 # #                     # 这里不放入 fixups_in_bb，意味着保持原字节
 # #                     continue
 # #
-# #                 newRefVal = self._wjw_compute_fixup_new_ref_val(FI, FI.newRefVal)
+# #                 newRefVal = self._compute_fixup_new_ref_value(FI, FI.newRefVal)
 # #                 fixups_in_bb[off_in_bb] = (FI.derefSz, newRefVal)
 # #
 # #             patched_bbl = bytearray()
@@ -709,9 +1669,9 @@ class BinaryBuilder():
 # #
 # #
 # #     # ------------------------------------------------------------
-# #     # Original patchDataSection kept for reference.  # wjw-mod 7.1
+# #     # Original patchDataSection kept for reference.  # wjw-mod 2026-07-06
 # #     # ------------------------------------------------------------
-# # #     def patchDataSection(self, sectionChunk, fixups):  # wjw-mod 7.1 original kept commented
+# # #     def patchDataSection(self, sectionChunk, fixups):  # wjw-mod 2026-07-06 original kept commented
 # # #         """
 # # #         Patches all collected fixups in .rodata/.data/.data.rel.ro section
 # # #         :param sectionChunk:
@@ -751,9 +1711,9 @@ class BinaryBuilder():
 # #
 #
 #     # ------------------------------------------------------------
-#     # Original patchCodeSection kept for reference.  # wjw-mod 7.1 fix7
+#     # Original patchCodeSection kept for reference.  # wjw-mod 2026-07-06 fix7
 #     # ------------------------------------------------------------
-# #     def patchCodeSection(self, sectionChunk):  # wjw-mod 7.1 fix4  # wjw-mod 7.1 fix7 original kept commented
+# #     def patchCodeSection(self, sectionChunk):  # wjw-mod 2026-07-06 fix4  # wjw-mod 2026-07-06 fix7 original kept commented
 # #         """
 # #         Patch .text in delete mode using a unified text-fixup view.
 # #
@@ -783,26 +1743,26 @@ class BinaryBuilder():
 # #         kept = sorted(self.keptBBContainer, key=lambda b: b.offsetFromSection)
 # #         textBar = util.ProgressBar(len(kept))
 # #
-# #         def _fixup_key(FI):  # wjw-add 7.1 fix3
+# #         def _fixup_key(FI):  # wjw-add 2026-07-06 fix3
 # #             return (
 # #                 int(getattr(FI, "offset", -1)),
 # #                 int(getattr(FI, "derefSz", 0)),
 # #                 int(getattr(FI, "VA", -1)),
 # #             )
 # #
-# #         def _fixup_score(FI):  # wjw-add 7.1 fix3
+# #         def _fixup_score(FI):  # wjw-add 2026-07-06 fix3
 # #             score = 0
 # #             if getattr(FI, "newRefVal", None) is not None:
 # #                 score += 8
 # #             if getattr(FI, "refBB", None) is not None:
 # #                 score += 4
-# #             if hasattr(FI, "refTo") and self._wjw_is_address_like_value(getattr(FI, "refTo", 0)):
+# #             if hasattr(FI, "refTo") and self._is_address_like_value(getattr(FI, "refTo", 0)):
 # #                 score += 2
 # #             if getattr(FI, "target", None):
 # #                 score += 1
 # #             return score
 # #
-# #         def collect_all_text_fixups():  # wjw-add 7.1 fix3
+# #         def collect_all_text_fixups():  # wjw-add 2026-07-06 fix3
 # #             """
 # #             Collect every known .text fixup source.
 # #
@@ -852,7 +1812,7 @@ class BinaryBuilder():
 # #
 # #         all_text_fixups = collect_all_text_fixups()
 # #
-# #         def get_fixups_for_region(start, end):  # wjw-add 7.1 fix3
+# #         def get_fixups_for_region(start, end):  # wjw-add 2026-07-06 fix3
 # #             rel = []
 # #             for FI in all_text_fixups:
 # #                 off = int(FI.offset)
@@ -862,15 +1822,15 @@ class BinaryBuilder():
 # #             rel.sort(key=lambda x: (int(x.offset), int(x.derefSz)))
 # #             return rel
 # #
-# #         def compute_text_fixup_value(FI, tag):  # wjw-add 7.1 fix3
+# #         def compute_text_fixup_value(FI, tag):  # wjw-add 2026-07-06 fix3
 # #             fallback = getattr(FI, "newRefVal", None)
-# #             newRefVal = self._wjw_compute_fixup_new_ref_val(FI, fallback)
+# #             newRefVal = self._compute_fixup_new_ref_value(FI, fallback)
 # #
 # #             if newRefVal is None:
 # #                 # If this is not an address-like fixup and reorderEngine did not
 # #                 # compute a replacement value, preserving original bytes is safer
 # #                 # than inventing a value.  For address-like fixups,
-# #                 # _wjw_compute_fixup_new_ref_val either returns a value or raises.
+# #                 # _compute_fixup_new_ref_value either returns a value or raises.
 # #                 logging.warning(
 # #                     "[%s] fixup has no computed value; keep original bytes: off=0x%x VA=0x%x target=%s",
 # #                     tag,
@@ -882,14 +1842,14 @@ class BinaryBuilder():
 # #
 # #             return newRefVal
 # #
-# #         patch_stats = {  # wjw-add 7.1 fix4
+# #         patch_stats = {  # wjw-add 2026-07-06 fix4
 # #             "patched": 0,
 # #             "unchanged": 0,
 # #             "kept_original": 0,
 # #             "overlap_skipped": 0,
 # #         }
 # #
-# #         def emit_region_with_fixups(start, end, tag):  # wjw-add 7.1 fix3
+# #         def emit_region_with_fixups(start, end, tag):  # wjw-add 2026-07-06 fix3
 # #             if start >= end:
 # #                 return 0
 # #
@@ -907,10 +1867,10 @@ class BinaryBuilder():
 # #                 deref_sz = int(FI.derefSz)
 # #
 # #                 if off < pos:
-# #                     patch_stats["overlap_skipped"] += 1  # wjw-add 7.1 fix4
-# #                     # Verbose per-fixup logging is intentionally disabled for benchmark performance.  # wjw-mod 7.1 fix6
-# #                     # Re-enable this block only when debugging individual .text fixups.  # wjw-mod 7.1 fix6
-# #                     # logging.debug(  # wjw-mod 7.1 fix4 original kept commented; wjw-mod 7.1 fix6
+# #                     patch_stats["overlap_skipped"] += 1  # wjw-add 2026-07-06 fix4
+# #                     # Verbose per-fixup logging is intentionally disabled for benchmark performance.  # wjw-mod 2026-07-06 fix6
+# #                     # Re-enable this block only when debugging individual .text fixups.  # wjw-mod 2026-07-06 fix6
+# #                     # logging.debug(  # wjw-mod 2026-07-06 fix4 original kept commented; wjw-mod 7.1 fix6
 # #                     #     "[%s] overlapping text fixup skipped: off=0x%x pos=0x%x size=%d",
 # #                     #     tag,
 # #                     #     off,
@@ -924,7 +1884,7 @@ class BinaryBuilder():
 # #
 # #                 newRefVal = compute_text_fixup_value(FI, tag)
 # #                 if newRefVal is None:
-# #                     patch_stats["kept_original"] += 1  # wjw-add 7.1 fix4
+# #                     patch_stats["kept_original"] += 1  # wjw-add 2026-07-06 fix4
 # #                     self.instBin += textSection[off:off + deref_sz]
 # #                 else:
 # #                     try:
@@ -944,10 +1904,10 @@ class BinaryBuilder():
 # #
 # #                     old_bytes = textSection[off:off + deref_sz]
 # #                     if old_bytes != new_bytes:
-# #                         patch_stats["patched"] += 1  # wjw-add 7.1 fix4
-# #                         # Verbose per-fixup logging is intentionally disabled for benchmark performance.  # wjw-mod 7.1 fix6
-# #                         # Re-enable this block only when debugging individual .text fixups.  # wjw-mod 7.1 fix6
-# #                         # logging.debug(  # wjw-mod 7.1 fix4 original kept commented; wjw-mod 7.1 fix6
+# #                         patch_stats["patched"] += 1  # wjw-add 2026-07-06 fix4
+# #                         # Verbose per-fixup logging is intentionally disabled for benchmark performance.  # wjw-mod 2026-07-06 fix6
+# #                         # Re-enable this block only when debugging individual .text fixups.  # wjw-mod 2026-07-06 fix6
+# #                         # logging.debug(  # wjw-mod 2026-07-06 fix4 original kept commented; wjw-mod 7.1 fix6
 # #                         #     "[%s] patch text fixup off=0x%x VA=0x%x size=%d old=%s new=%s target=%s",
 # #                         #     tag,
 # #                         #     off,
@@ -958,7 +1918,7 @@ class BinaryBuilder():
 # #                         #     str(getattr(FI, "target", "")),
 # #                         # )
 # #                     else:
-# #                         patch_stats["unchanged"] += 1  # wjw-add 7.1 fix4
+# #                         patch_stats["unchanged"] += 1  # wjw-add 2026-07-06 fix4
 # #
 # #                 emitted += deref_sz
 # #                 pos = off + deref_sz
@@ -1046,7 +2006,7 @@ class BinaryBuilder():
 # #                 % (expected_tail, after_tail - before_tail, emitted_tail)
 # #             )
 # #
-# #         logging.info(  # wjw-add 7.1 fix4
+# #         logging.info(  # wjw-add 2026-07-06 fix4
 # #             "[TEXT-DEBUG] text fixup summary: patched=%d unchanged=%d kept_original=%d overlap_skipped=%d",
 # #             patch_stats["patched"],
 # #             patch_stats["unchanged"],
@@ -1054,9 +2014,9 @@ class BinaryBuilder():
 # #             patch_stats["overlap_skipped"],
 # #         )
 # #
-# #         text_tail_padding = int(getattr(self, "_wjw_text_tail_padding", 0) or 0)
+# #         text_tail_padding = int(getattr(self, "_text_tail_padding", 0) or 0)
 # #         if text_tail_padding:
-# #             logging.info("[wjw-align] append .text tail NOP padding: 0x%x", text_tail_padding)
+# #             logging.info("[layout-align] append .text tail NOP padding: 0x%x", text_tail_padding)
 # #             self.instBin += b"\x90" * text_tail_padding
 # #
 # #         logging.info(
@@ -1068,68 +2028,604 @@ class BinaryBuilder():
 # #
 #
 
-    def _wjw_compute_fixup_new_ref_val(self, FI, fallback_val):  # wjw-mod 7.1 fix10
+    # ------------------------------------------------------------
+    # Original _wjw_compute_fixup_new_ref_val before neutral renaming kept for reference.  # wjw-mod 2026-07-06
+    # ------------------------------------------------------------
+#     def _wjw_compute_fixup_new_ref_val(self, FI, fallback_val, new_operand_va=None):  # wjw-mod 2026-07-06 fix11
+#         """
+#         Recompute an address-like fixup value using binaryBuilder's final
+#         padding-aware VA mapping.
+# 
+#         Important rules.  # wjw-mod 2026-07-06 fix10
+#         - FI.refTo is already the resolved runtime target computed from the
+#           original bytes.  Therefore we should remap FI.refTo itself, rather
+#           than adding FI.add again.
+#         - For PC-relative fixups, FI.VA is the address of the encoded operand
+#           and FI.derefSz is the operand width.  The encoded displacement must be:
+#               new_target - (new_operand_va + derefSz)
+#           In .text rewriting, the caller can pass new_operand_va computed from
+#           the actual emit cursor.  This avoids depending on a range-based shift
+#           model when keptBBContainer/deletedBBContainer is the real .text layout.
+#         - For absolute fixups, the encoded value is the remapped absolute VA.
+#         - Non-address-like constants keep fallback_val unchanged.
+#         """
+#         shift_va = getattr(self, '_wjw_shift_va', None)
+#         if shift_va is None:
+#             return fallback_val
+# 
+#         if not hasattr(FI, 'refTo'):
+#             return fallback_val
+# 
+#         try:
+#             old_ref = int(FI.refTo)
+#         except Exception:
+#             return fallback_val
+# 
+#         if not self._wjw_is_address_like_value(old_ref):
+#             return fallback_val
+# 
+#         new_ref = shift_va(old_ref)
+#         if new_ref is None:
+#             raise RuntimeError(
+#                 "[wjw-fixup] fixup target falls into deleted range: refTo=0x%x" % old_ref
+#             )
+# 
+#         reloc_num = getattr(FI, 'reloc_type_num', None)
+#         if reloc_num is None:
+#             reloc_num = (int(getattr(FI, 'type_bits', 0)) >> 16) & 0xFFFF
+# 
+#         is_pc_relative = bool(getattr(FI, 'isRela', False)) or reloc_num in getattr(C, 'X64_PC_REL_RELOCS_NUM', set())
+# 
+#         if is_pc_relative:
+#             deref_sz = int(getattr(FI, 'derefSz', 0) or 0)
+#             if deref_sz <= 0:
+#                 deref_sz = 4
+# 
+#             # For .text fixups, prefer the real final operand VA computed from
+#             # the emit cursor.  Falling back to shift_va(FI.VA) preserves the
+#             # old behavior for data/relocation/e.h_frame callers that do not
+#             # pass new_operand_va.  # wjw-fix11
+#             if new_operand_va is None:
+#                 old_src = int(getattr(FI, 'VA', 0))
+#                 new_src = shift_va(old_src)
+#                 if new_src is None:
+#                     raise RuntimeError(
+#                         "[wjw-fixup] fixup source falls into deleted range: VA=0x%x" % old_src
+#                     )
+#             else:
+#                 new_src = int(new_operand_va)
+# 
+#             return util.toSigned32(new_ref - new_src - deref_sz)
+# 
+#         return new_ref
+# 
+#     # ------------------------------------------------------------
+#     # Original patchCodeSection kept for reference.  # wjw-mod 2026-07-06 fix10
+#     # ------------------------------------------------------------
+# #     def patchCodeSection(self, sectionChunk):  # wjw-mod 2026-07-06 fix8  # wjw-mod 2026-07-06 fix10 original kept commented
+# #         """
+# #         Patch .text in delete mode using a unified text-fixup view.
+# #
+# #         Fix7 performance changes:
+# #         - The previous fix3/fix6 implementation used get_fixups_for_region(),
+# #           which linearly scanned all unified text fixups for every emitted
+# #           region/BB.  With nmap this means roughly O(num_bbs * num_fixups),
+# #           e.g. thousands of regions times 80k+ fixups.
+# #         - This version sorts fixups once and uses bisect to query only the
+# #           fixups inside the current emitted region: O(logN + K) per region.
+# #         - Per-BB progress-bar output is disabled to avoid terminal IO overhead.
+# #         - Per-fixup verbose logging remains commented out.
+# #
+# #         Correctness behavior from fix3/fix6 is kept:
+# #         - Prefix/tail are patched from the unified .text fixup set.
+# #         - Kept BBs are also patched from the unified .text fixup set, not only
+# #           from BBL.Fixups.
+# #         - Address-like fixups are recomputed with the final padding-aware VA map.
+# #         """
+# #         import bisect  # wjw-add 2026-07-06 fix7
+# #
+# #         textSection = sectionChunk
+# #
+# #         # Record emitted .text start before writing prefix/BB/tail bytes.  # wjw-add 2026-07-06 fix8
+# #         text_emit_start = len(self.instBin)  # wjw-add 2026-07-06 fix8
+# #
+# #         shrink_begin = self.EI.shrinkObjStartFromText
+# #         shrink_end = self.EI.shrinkObjStartFromText + self.EI.shrinkedObjSize
+# #
+# #         logging.info(
+# #             "[TEXT-DEBUG] text_size=0x%x shrink_begin=0x%x shrink_end=0x%x prefix=0x%x tail=0x%x",
+# #             len(textSection),
+# #             shrink_begin,
+# #             shrink_end,
+# #             shrink_begin,
+# #             len(textSection) - shrink_end,
+# #         )
+# #
+# #         kept = sorted(self.keptBBContainer, key=lambda b: int(b.offsetFromSection))
+# #
+# #         def _fixup_key(FI):  # wjw-add 2026-07-06 fix7
+# #             return (
+# #                 int(getattr(FI, "offset", -1)),
+# #                 int(getattr(FI, "derefSz", 0)),
+# #                 int(getattr(FI, "VA", -1)),
+# #             )
+# #
+# #         def _fixup_score(FI):  # wjw-add 2026-07-06 fix7
+# #             score = 0
+# #             if getattr(FI, "newRefVal", None) is not None:
+# #                 score += 8
+# #             if getattr(FI, "refBB", None) is not None:
+# #                 score += 4
+# #             if hasattr(FI, "refTo") and self._wjw_is_address_like_value(getattr(FI, "refTo", 0)):
+# #                 score += 2
+# #             if getattr(FI, "target", None):
+# #                 score += 1
+# #             return score
+# #
+# #         def collect_all_text_fixups():  # wjw-add 2026-07-06 fix7
+# #             """
+# #             Collect every known .text fixup source once, then deduplicate.
+# #
+# #             This keeps the correctness fix for nmap C++ constructors while
+# #             avoiding repeated region-level full scans later.
+# #             """
+# #             candidates = []
+# #
+# #             for attr in ("fixupsInText", "fixupsOrphan", "fixupsSpecial"):
+# #                 for FI in getattr(self, attr, []) or []:
+# #                     candidates.append(FI)
+# #
+# #             for BBL in kept:
+# #                 for FI in getattr(BBL, "Fixups", []) or []:
+# #                     candidates.append(FI)
+# #
+# #             best = {}
+# #             text_size = len(textSection)
+# #
+# #             for FI in candidates:
+# #                 try:
+# #                     off = int(getattr(FI, "offset"))
+# #                     deref_sz = int(getattr(FI, "derefSz"))
+# #                 except Exception:
+# #                     continue
+# #
+# #                 if off < 0 or deref_sz <= 0:
+# #                     continue
+# #
+# #                 if off + deref_sz > text_size:
+# #                     # Keep this as warning because it indicates malformed metadata,
+# #                     # but it is not expected to happen frequently.  # wjw-mod 2026-07-06 fix7
+# #                     logging.warning(
+# #                         "[TextFixup] skip out-of-.text fixup: off=0x%x size=%d text_size=0x%x",
+# #                         off,
+# #                         deref_sz,
+# #                         text_size,
+# #                     )
+# #                     continue
+# #
+# #                 key = _fixup_key(FI)
+# #                 old = best.get(key)
+# #                 if old is None or _fixup_score(FI) > _fixup_score(old):
+# #                     best[key] = FI
+# #
+# #             out = sorted(best.values(), key=lambda x: (int(x.offset), int(x.derefSz)))
+# #             logging.info("[TEXT-DEBUG] unified text fixups: %d", len(out))
+# #             return out
+# #
+# #         all_text_fixups = collect_all_text_fixups()
+# #         all_text_fixup_offsets = [int(FI.offset) for FI in all_text_fixups]  # wjw-add 2026-07-06 fix7
+# #
+# #         def get_fixups_for_region(start, end):  # wjw-mod 2026-07-06 fix7
+# #             """
+# #             Return fixups fully contained in [start, end).
+# #
+# #             The previous implementation scanned all_text_fixups linearly for
+# #             every region.  This indexed version is substantially faster on
+# #             nmap/pdftohtml while preserving the same containment rule.
+# #             """
+# #             if start >= end or not all_text_fixups:
+# #                 return []
+# #
+# #             left = bisect.bisect_left(all_text_fixup_offsets, start)
+# #             right = bisect.bisect_left(all_text_fixup_offsets, end)
+# #
+# #             rel = []
+# #             for FI in all_text_fixups[left:right]:
+# #                 off = int(FI.offset)
+# #                 deref_sz = int(FI.derefSz)
+# #                 if start <= off and off + deref_sz <= end:
+# #                     rel.append(FI)
+# #
+# #             # all_text_fixups is already sorted by (offset, derefSz), and the
+# #             # slice preserves that order.  No extra sort here.  # wjw-mod 2026-07-06 fix7
+# #             return rel
+# #
+# #         def compute_text_fixup_value(FI, tag):  # wjw-add 2026-07-06 fix7
+# #             fallback = getattr(FI, "newRefVal", None)
+# #             newRefVal = self._wjw_compute_fixup_new_ref_val(FI, fallback)
+# #
+# #             if newRefVal is None:
+# #                 # This is kept for compatibility with existing metadata.  For
+# #                 # address-like targets, _wjw_compute_fixup_new_ref_val() returns
+# #                 # a value or raises.  # wjw-mod 2026-07-06 fix7
+# #                 logging.warning(
+# #                     "[%s] fixup has no computed value; keep original bytes: off=0x%x VA=0x%x target=%s",
+# #                     tag,
+# #                     int(getattr(FI, "offset", 0)),
+# #                     int(getattr(FI, "VA", 0)),
+# #                     str(getattr(FI, "target", "")),
+# #                 )
+# #                 return None
+# #
+# #             return newRefVal
+# #
+# #         patch_stats = {  # wjw-add 2026-07-06 fix7
+# #             "patched": 0,
+# #             "unchanged": 0,
+# #             "kept_original": 0,
+# #             "overlap_skipped": 0,
+# #             "regions": 0,
+# #             "regions_with_fixups": 0,
+# #             "fixup_candidates_visited": 0,
+# #         }
+# #
+# #         def emit_region_with_fixups(start, end, tag):  # wjw-mod 2026-07-06 fix7
+# #             if start >= end:
+# #                 return 0
+# #
+# #             patch_stats["regions"] += 1
+# #             rel = get_fixups_for_region(start, end)
+# #             patch_stats["fixup_candidates_visited"] += len(rel)
+# #
+# #             if not rel:
+# #                 self.instBin += textSection[start:end]
+# #                 return end - start
+# #
+# #             patch_stats["regions_with_fixups"] += 1
+# #             pos = start
+# #             emitted = 0
+# #
+# #             for FI in rel:
+# #                 off = int(FI.offset)
+# #                 deref_sz = int(FI.derefSz)
+# #
+# #                 if off < pos:
+# #                     patch_stats["overlap_skipped"] += 1
+# #                     # Verbose per-fixup logging is intentionally disabled for
+# #                     # benchmark performance.  Re-enable only when debugging an
+# #                     # individual fixup.  # wjw-mod 2026-07-06 fix7
+# #                     # logging.debug(
+# #                     #     "[%s] overlapping text fixup skipped: off=0x%x pos=0x%x size=%d",
+# #                     #     tag, off, pos, deref_sz,
+# #                     # )
+# #                     continue
+# #
+# #                 self.instBin += textSection[pos:off]
+# #                 emitted += off - pos
+# #
+# #                 newRefVal = compute_text_fixup_value(FI, tag)
+# #                 if newRefVal is None:
+# #                     patch_stats["kept_original"] += 1
+# #                     self.instBin += textSection[off:off + deref_sz]
+# #                 else:
+# #                     try:
+# #                         new_bytes = struct.pack(self.getFormat(deref_sz), newRefVal)
+# #                     except struct.error:
+# #                         logging.critical(
+# #                             "[%s] struct.pack failed: derefSz=%d newRefVal=%s off=0x%x VA=0x%x",
+# #                             tag,
+# #                             deref_sz,
+# #                             str(newRefVal),
+# #                             off,
+# #                             int(getattr(FI, "VA", 0)),
+# #                         )
+# #                         raise
+# #
+# #                     self.instBin += new_bytes
+# #
+# #                     old_bytes = textSection[off:off + deref_sz]
+# #                     if old_bytes != new_bytes:
+# #                         patch_stats["patched"] += 1
+# #                         # Verbose per-fixup logging is intentionally disabled
+# #                         # for benchmark performance.  # wjw-mod 2026-07-06 fix7
+# #                         # logging.debug(
+# #                         #     "[%s] patch text fixup off=0x%x VA=0x%x size=%d old=%s new=%s target=%s",
+# #                         #     tag,
+# #                         #     off,
+# #                         #     int(getattr(FI, "VA", 0)),
+# #                         #     deref_sz,
+# #                         #     old_bytes.hex(),
+# #                         #     new_bytes.hex(),
+# #                         #     str(getattr(FI, "target", "")),
+# #                         # )
+# #                     else:
+# #                         patch_stats["unchanged"] += 1
+# #
+# #                 emitted += deref_sz
+# #                 pos = off + deref_sz
+# #
+# #             self.instBin += textSection[pos:end]
+# #             emitted += end - pos
+# #             return emitted
+# #
+# #         # Step 1) prefix: [0, shrink_begin)
+# #         before_prefix = len(self.instBin)
+# #         emitted_prefix = emit_region_with_fixups(0, shrink_begin, tag="TextPrefix")
+# #         after_prefix = len(self.instBin)
+# #
+# #         logging.info(
+# #             "[TEXT-DEBUG] TextPrefix emitted=0x%x expected=0x%x",
+# #             after_prefix - before_prefix,
+# #             shrink_begin,
+# #         )
+# #
+# #         if after_prefix - before_prefix != shrink_begin or emitted_prefix != shrink_begin:
+# #             raise RuntimeError(
+# #                 "[TEXT-DEBUG] TextPrefix size mismatch: expected=0x%x actual=0x%x emitted=0x%x"
+# #                 % (shrink_begin, after_prefix - before_prefix, emitted_prefix)
+# #             )
+# #
+# #         # Step 2) kept BBs in shrink area.
+# #         before_bbls = len(self.instBin)
+# #         kept_count = 0  # wjw-add 2026-07-06 fix7
+# #
+# #         for BBL in kept:
+# #             secOff = int(BBL.offsetFromSection)
+# #             secEnd = secOff + int(BBL.size)
+# #
+# #             if secOff < shrink_begin or secEnd > shrink_end:
+# #                 logging.warning(
+# #                     "[TextBB] kept BB outside shrink object range: [0x%x,0x%x), shrink=[0x%x,0x%x)",
+# #                     secOff,
+# #                     secEnd,
+# #                     shrink_begin,
+# #                     shrink_end,
+# #                 )
+# #
+# #             emitted = emit_region_with_fixups(secOff, secEnd, tag="TextBB")
+# #             if emitted != int(BBL.size):
+# #                 raise RuntimeError(
+# #                     "[TEXT-DEBUG] TextBB size mismatch at off=0x%x: expected=0x%x emitted=0x%x"
+# #                     % (secOff, int(BBL.size), emitted)
+# #                 )
+# #
+# #             kept_count += 1
+# #
+# #         after_bbls = len(self.instBin)
+# #         expected_kept = sum(int(BBL.size) for BBL in kept)
+# #
+# #         logging.info(
+# #             "[TEXT-DEBUG] KeptBBs emitted=0x%x expected=0x%x kept_count=%d",
+# #             after_bbls - before_bbls,
+# #             expected_kept,
+# #             kept_count,
+# #         )
+# #
+# #         if after_bbls - before_bbls != expected_kept:
+# #             raise RuntimeError(
+# #                 "[TEXT-DEBUG] KeptBBs size mismatch: expected=0x%x actual=0x%x"
+# #                 % (expected_kept, after_bbls - before_bbls)
+# #             )
+# #
+# #         # Step 3) tail: [shrink_end, len(.text))
+# #         before_tail = len(self.instBin)
+# #         expected_tail = len(textSection) - shrink_end
+# #         emitted_tail = emit_region_with_fixups(shrink_end, len(textSection), tag="TextTail")
+# #         after_tail = len(self.instBin)
+# #
+# #         logging.info(
+# #             "[TEXT-DEBUG] TextTail emitted=0x%x expected=0x%x",
+# #             after_tail - before_tail,
+# #             expected_tail,
+# #         )
+# #
+# #         if after_tail - before_tail != expected_tail or emitted_tail != expected_tail:
+# #             raise RuntimeError(
+# #                 "[TEXT-DEBUG] TextTail size mismatch: expected=0x%x actual=0x%x emitted=0x%x"
+# #                 % (expected_tail, after_tail - before_tail, emitted_tail)
+# #             )
+# #
+# #         text_tail_padding = int(getattr(self, "_wjw_text_tail_padding", 0) or 0)
+# #         if text_tail_padding:
+# #             logging.info("[wjw-align] append .text tail NOP padding: 0x%x", text_tail_padding)
+# #             self.instBin += b"\x90" * text_tail_padding
+# #
+# #         total_emitted = len(self.instBin) - text_emit_start
+# #         expected_total = shrink_begin + expected_kept + expected_tail + text_tail_padding
+# #
+# #         logging.info(
+# #             "[TEXT-DEBUG] text fixup summary: patched=%d unchanged=%d kept_original=%d overlap_skipped=%d regions=%d regions_with_fixups=%d fixups_visited=%d",
+# #             patch_stats["patched"],
+# #             patch_stats["unchanged"],
+# #             patch_stats["kept_original"],
+# #             patch_stats["overlap_skipped"],
+# #             patch_stats["regions"],
+# #             patch_stats["regions_with_fixups"],
+# #             patch_stats["fixup_candidates_visited"],
+# #         )
+# #
+# #         logging.info(
+# #             "[TEXT-DEBUG] text total emitted=0x%x expected=0x%x",
+# #             total_emitted,
+# #             expected_total,
+# #         )
+# #
+# #         if total_emitted != expected_total:
+# #             raise RuntimeError(
+# #                 "[TEXT-DEBUG] .text emitted size mismatch: expected=0x%x actual=0x%x"
+# #                 % (expected_total, total_emitted)
+# #             )
+# #
+
+    # ------------------------------------------------------------
+    # Original _compute_fixup_new_ref_value kept for reference.  # wjw-mod 2026-07-07 fix13
+    # ------------------------------------------------------------
+#     def _compute_fixup_new_ref_value(self, FI, fallback_val, new_operand_va=None):  # wjw-add 2026-07-06
+#         """
+#         Recompute an address-like fixup value using binaryBuilder's final
+#         padding-aware VA mapping.
+#
+#         Important rules.  # wjw-mod 2026-07-06 fix10
+#         - FI.refTo is already the resolved runtime target computed from the
+#           original bytes.  Therefore we should remap FI.refTo itself, rather
+#           than adding FI.add again.
+#         - For PC-relative fixups, FI.VA is the address of the encoded operand
+#           and FI.derefSz is the operand width.  The encoded displacement must be:
+#               new_target - (new_operand_va + derefSz)
+#           In .text rewriting, the caller can pass new_operand_va computed from
+#           the actual emit cursor.  This avoids depending on a range-based shift
+#           model when keptBBContainer/deletedBBContainer is the real .text layout.
+#         - For absolute fixups, the encoded value is the remapped absolute VA.
+#         - Non-address-like constants keep fallback_val unchanged.
+#         """
+#         shift_va = getattr(self, '_delete_shift_va', None)
+#         if shift_va is None:
+#             return fallback_val
+#
+#         if not hasattr(FI, 'refTo'):
+#             return fallback_val
+#
+#         try:
+#             old_ref = int(FI.refTo)
+#         except Exception:
+#             return fallback_val
+#
+#         if not self._is_address_like_value(old_ref):
+#             return fallback_val
+#
+#         new_ref = shift_va(old_ref)
+#         if new_ref is None:
+#             raise RuntimeError(
+#                 "[fixup] fixup target falls into deleted range: refTo=0x%x" % old_ref
+#             )
+#
+#         reloc_num = getattr(FI, 'reloc_type_num', None)
+#         if reloc_num is None:
+#             reloc_num = (int(getattr(FI, 'type_bits', 0)) >> 16) & 0xFFFF
+#
+#         is_pc_relative = bool(getattr(FI, 'isRela', False)) or reloc_num in getattr(C, 'X64_PC_REL_RELOCS_NUM', set())
+#
+#         if is_pc_relative:
+#             deref_sz = int(getattr(FI, 'derefSz', 0) or 0)
+#             if deref_sz <= 0:
+#                 deref_sz = 4
+#
+#             # For .text fixups, prefer the real final operand VA computed from
+#             # the emit cursor.  Falling back to shift_va(FI.VA) preserves the
+#             # old behavior for data/relocation/e.h_frame callers that do not
+#             # pass new_operand_va.  # wjw-add 2026-07-06 fix11
+#             if new_operand_va is None:
+#                 old_src = int(getattr(FI, 'VA', 0))
+#                 new_src = shift_va(old_src)
+#                 if new_src is None:
+#                     raise RuntimeError(
+#                         "[fixup] fixup source falls into deleted range: VA=0x%x" % old_src
+#                     )
+#             else:
+#                 new_src = int(new_operand_va)
+#
+#             return util.toSigned32(new_ref - new_src - deref_sz)
+#
+#         return new_ref
+
+    def _compute_fixup_new_ref_value(self, FI, fallback_val, new_operand_va=None):  # wjw-add 2026-07-07
         """
         Recompute an address-like fixup value using binaryBuilder's final
         padding-aware VA mapping.
 
-        Important rules.  # wjw-mod 7.1 fix10
-        - FI.refTo is already the resolved runtime target computed from the
-          original bytes.  Therefore we should remap FI.refTo itself, rather
-          than adding FI.add again.
-        - For PC-relative fixups, FI.VA is the address of the encoded operand
-          and FI.derefSz is the operand width.  The encoded displacement must be:
-              new_target - (new_operand_va + derefSz)
-        - For absolute fixups, the encoded value is the remapped absolute VA.
-        - Non-address-like constants keep fallback_val unchanged.
+        Fix13:
+        - Do not blindly fall back to FI.newRefVal when FI.refTo is absent or
+          stale for a PC-relative relocation.
+        - For PC-relative fixups, recover old_ref from FI.VA + derefSz + derefVal
+          when needed.  This prevents duplicate/stale fixup records from causing
+          an unchanged old displacement to be emitted.
+        - In .text rewriting, the caller should pass new_operand_va computed
+          from the actual emit cursor.
         """
-        shift_va = getattr(self, '_wjw_shift_va', None)
+        shift_va = getattr(self, '_delete_shift_va', None)
         if shift_va is None:
             return fallback_val
 
-        if not hasattr(FI, 'refTo'):
-            return fallback_val
-
         try:
-            old_ref = int(FI.refTo)
+            deref_sz = int(getattr(FI, 'derefSz', 0) or 0)
         except Exception:
-            return fallback_val
+            deref_sz = 0
+        if deref_sz <= 0:
+            deref_sz = 4
 
-        if not self._wjw_is_address_like_value(old_ref):
+        reloc_num = getattr(FI, 'reloc_type_num', None)
+        if reloc_num is None:
+            try:
+                reloc_num = (int(getattr(FI, 'type_bits', 0)) >> 16) & 0xFFFF
+            except Exception:
+                reloc_num = None
+
+        is_pc_relative = (
+            bool(getattr(FI, 'isRela', False))
+            or reloc_num in getattr(C, 'X64_PC_REL_RELOCS_NUM', set())
+        )
+
+        old_ref = None
+
+        if hasattr(FI, 'refTo'):
+            try:
+                old_ref = int(FI.refTo)
+            except Exception:
+                old_ref = None
+
+        # Some duplicate .text fixup records can carry a usable relocation type
+        # and original encoded displacement but not a reliable refTo.  For
+        # PC-relative operands, refTo is exactly:
+        #     old_operand_va + derefSz + signed(old_disp)
+        # Reconstruct it here instead of falling back to stale newRefVal.
+        if (old_ref is None or not self._is_address_like_value(old_ref)) and is_pc_relative:
+            try:
+                old_src = int(getattr(FI, 'VA', 0))
+                raw_disp = int(getattr(FI, 'derefVal'))
+
+                if deref_sz == 1:
+                    raw_disp = struct.unpack("<b", struct.pack("<B", raw_disp & 0xff))[0]
+                elif deref_sz == 2:
+                    raw_disp = struct.unpack("<h", struct.pack("<H", raw_disp & 0xffff))[0]
+                elif deref_sz == 4:
+                    raw_disp = struct.unpack("<i", struct.pack("<I", raw_disp & 0xffffffff))[0]
+                elif deref_sz == 8:
+                    raw_disp = struct.unpack("<q", struct.pack("<Q", raw_disp & 0xffffffffffffffff))[0]
+
+                recovered_ref = old_src + deref_sz + raw_disp
+                if self._is_address_like_value(recovered_ref):
+                    old_ref = recovered_ref
+            except Exception:
+                pass
+
+        if old_ref is None or not self._is_address_like_value(old_ref):
             return fallback_val
 
         new_ref = shift_va(old_ref)
         if new_ref is None:
             raise RuntimeError(
-                "[wjw-fixup] fixup target falls into deleted range: refTo=0x%x" % old_ref
+                "[fixup] fixup target falls into deleted range: refTo=0x%x" % old_ref
             )
 
-        reloc_num = getattr(FI, 'reloc_type_num', None)
-        if reloc_num is None:
-            reloc_num = (int(getattr(FI, 'type_bits', 0)) >> 16) & 0xFFFF
-
-        is_pc_relative = bool(getattr(FI, 'isRela', False)) or reloc_num in getattr(C, 'X64_PC_REL_RELOCS_NUM', set())
-
         if is_pc_relative:
-            old_src = int(getattr(FI, 'VA', 0))
-            new_src = shift_va(old_src)
-            if new_src is None:
-                raise RuntimeError(
-                    "[wjw-fixup] fixup source falls into deleted range: VA=0x%x" % old_src
-                )
+            if new_operand_va is None:
+                old_src = int(getattr(FI, 'VA', 0))
+                new_src = shift_va(old_src)
+                if new_src is None:
+                    raise RuntimeError(
+                        "[fixup] fixup source falls into deleted range: VA=0x%x" % old_src
+                    )
+            else:
+                new_src = int(new_operand_va)
 
-            deref_sz = int(getattr(FI, 'derefSz', 0) or 0)
-            if deref_sz <= 0:
-                deref_sz = 4
-
-            return util.toSigned32(new_ref - new_src - deref_sz)
+            return util.toSigned32(int(new_ref) - int(new_src) - deref_sz)
 
         return new_ref
 
     # ------------------------------------------------------------
-    # Original patchCodeSection kept for reference.  # wjw-mod 7.1 fix10
+    # Original patchCodeSection kept for reference.  # wjw-mod 2026-07-06 fix10
     # ------------------------------------------------------------
-#     def patchCodeSection(self, sectionChunk):  # wjw-mod 7.1 fix8  # wjw-mod 7.1 fix10 original kept commented
+#     def patchCodeSection(self, sectionChunk):  # wjw-mod 2026-07-06 fix8  # wjw-mod 2026-07-06 fix10 original kept commented
 #         """
 #         Patch .text in delete mode using a unified text-fixup view.
 #
@@ -1149,12 +2645,12 @@ class BinaryBuilder():
 #           from BBL.Fixups.
 #         - Address-like fixups are recomputed with the final padding-aware VA map.
 #         """
-#         import bisect  # wjw-add 7.1 fix7
+#         import bisect  # wjw-add 2026-07-06 fix7
 #
 #         textSection = sectionChunk
 #
-#         # Record emitted .text start before writing prefix/BB/tail bytes.  # wjw-add 7.1 fix8
-#         text_emit_start = len(self.instBin)  # wjw-add 7.1 fix8
+#         # Record emitted .text start before writing prefix/BB/tail bytes.  # wjw-add 2026-07-06 fix8
+#         text_emit_start = len(self.instBin)  # wjw-add 2026-07-06 fix8
 #
 #         shrink_begin = self.EI.shrinkObjStartFromText
 #         shrink_end = self.EI.shrinkObjStartFromText + self.EI.shrinkedObjSize
@@ -1170,26 +2666,26 @@ class BinaryBuilder():
 #
 #         kept = sorted(self.keptBBContainer, key=lambda b: int(b.offsetFromSection))
 #
-#         def _fixup_key(FI):  # wjw-add 7.1 fix7
+#         def _fixup_key(FI):  # wjw-add 2026-07-06 fix7
 #             return (
 #                 int(getattr(FI, "offset", -1)),
 #                 int(getattr(FI, "derefSz", 0)),
 #                 int(getattr(FI, "VA", -1)),
 #             )
 #
-#         def _fixup_score(FI):  # wjw-add 7.1 fix7
+#         def _fixup_score(FI):  # wjw-add 2026-07-06 fix7
 #             score = 0
 #             if getattr(FI, "newRefVal", None) is not None:
 #                 score += 8
 #             if getattr(FI, "refBB", None) is not None:
 #                 score += 4
-#             if hasattr(FI, "refTo") and self._wjw_is_address_like_value(getattr(FI, "refTo", 0)):
+#             if hasattr(FI, "refTo") and self._is_address_like_value(getattr(FI, "refTo", 0)):
 #                 score += 2
 #             if getattr(FI, "target", None):
 #                 score += 1
 #             return score
 #
-#         def collect_all_text_fixups():  # wjw-add 7.1 fix7
+#         def collect_all_text_fixups():  # wjw-add 2026-07-06 fix7
 #             """
 #             Collect every known .text fixup source once, then deduplicate.
 #
@@ -1221,7 +2717,7 @@ class BinaryBuilder():
 #
 #                 if off + deref_sz > text_size:
 #                     # Keep this as warning because it indicates malformed metadata,
-#                     # but it is not expected to happen frequently.  # wjw-mod 7.1 fix7
+#                     # but it is not expected to happen frequently.  # wjw-mod 2026-07-06 fix7
 #                     logging.warning(
 #                         "[TextFixup] skip out-of-.text fixup: off=0x%x size=%d text_size=0x%x",
 #                         off,
@@ -1240,9 +2736,9 @@ class BinaryBuilder():
 #             return out
 #
 #         all_text_fixups = collect_all_text_fixups()
-#         all_text_fixup_offsets = [int(FI.offset) for FI in all_text_fixups]  # wjw-add 7.1 fix7
+#         all_text_fixup_offsets = [int(FI.offset) for FI in all_text_fixups]  # wjw-add 2026-07-06 fix7
 #
-#         def get_fixups_for_region(start, end):  # wjw-mod 7.1 fix7
+#         def get_fixups_for_region(start, end):  # wjw-mod 2026-07-06 fix7
 #             """
 #             Return fixups fully contained in [start, end).
 #
@@ -1264,17 +2760,17 @@ class BinaryBuilder():
 #                     rel.append(FI)
 #
 #             # all_text_fixups is already sorted by (offset, derefSz), and the
-#             # slice preserves that order.  No extra sort here.  # wjw-mod 7.1 fix7
+#             # slice preserves that order.  No extra sort here.  # wjw-mod 2026-07-06 fix7
 #             return rel
 #
-#         def compute_text_fixup_value(FI, tag):  # wjw-add 7.1 fix7
+#         def compute_text_fixup_value(FI, tag):  # wjw-add 2026-07-06 fix7
 #             fallback = getattr(FI, "newRefVal", None)
-#             newRefVal = self._wjw_compute_fixup_new_ref_val(FI, fallback)
+#             newRefVal = self._compute_fixup_new_ref_value(FI, fallback)
 #
 #             if newRefVal is None:
 #                 # This is kept for compatibility with existing metadata.  For
-#                 # address-like targets, _wjw_compute_fixup_new_ref_val() returns
-#                 # a value or raises.  # wjw-mod 7.1 fix7
+#                 # address-like targets, _compute_fixup_new_ref_value() returns
+#                 # a value or raises.  # wjw-mod 2026-07-06 fix7
 #                 logging.warning(
 #                     "[%s] fixup has no computed value; keep original bytes: off=0x%x VA=0x%x target=%s",
 #                     tag,
@@ -1286,7 +2782,7 @@ class BinaryBuilder():
 #
 #             return newRefVal
 #
-#         patch_stats = {  # wjw-add 7.1 fix7
+#         patch_stats = {  # wjw-add 2026-07-06 fix7
 #             "patched": 0,
 #             "unchanged": 0,
 #             "kept_original": 0,
@@ -1296,7 +2792,7 @@ class BinaryBuilder():
 #             "fixup_candidates_visited": 0,
 #         }
 #
-#         def emit_region_with_fixups(start, end, tag):  # wjw-mod 7.1 fix7
+#         def emit_region_with_fixups(start, end, tag):  # wjw-mod 2026-07-06 fix7
 #             if start >= end:
 #                 return 0
 #
@@ -1320,7 +2816,7 @@ class BinaryBuilder():
 #                     patch_stats["overlap_skipped"] += 1
 #                     # Verbose per-fixup logging is intentionally disabled for
 #                     # benchmark performance.  Re-enable only when debugging an
-#                     # individual fixup.  # wjw-mod 7.1 fix7
+#                     # individual fixup.  # wjw-mod 2026-07-06 fix7
 #                     # logging.debug(
 #                     #     "[%s] overlapping text fixup skipped: off=0x%x pos=0x%x size=%d",
 #                     #     tag, off, pos, deref_sz,
@@ -1354,7 +2850,7 @@ class BinaryBuilder():
 #                     if old_bytes != new_bytes:
 #                         patch_stats["patched"] += 1
 #                         # Verbose per-fixup logging is intentionally disabled
-#                         # for benchmark performance.  # wjw-mod 7.1 fix7
+#                         # for benchmark performance.  # wjw-mod 2026-07-06 fix7
 #                         # logging.debug(
 #                         #     "[%s] patch text fixup off=0x%x VA=0x%x size=%d old=%s new=%s target=%s",
 #                         #     tag,
@@ -1394,7 +2890,7 @@ class BinaryBuilder():
 #
 #         # Step 2) kept BBs in shrink area.
 #         before_bbls = len(self.instBin)
-#         kept_count = 0  # wjw-add 7.1 fix7
+#         kept_count = 0  # wjw-add 2026-07-06 fix7
 #
 #         for BBL in kept:
 #             secOff = int(BBL.offsetFromSection)
@@ -1452,9 +2948,9 @@ class BinaryBuilder():
 #                 % (expected_tail, after_tail - before_tail, emitted_tail)
 #             )
 #
-#         text_tail_padding = int(getattr(self, "_wjw_text_tail_padding", 0) or 0)
+#         text_tail_padding = int(getattr(self, "_text_tail_padding", 0) or 0)
 #         if text_tail_padding:
-#             logging.info("[wjw-align] append .text tail NOP padding: 0x%x", text_tail_padding)
+#             logging.info("[layout-align] append .text tail NOP padding: 0x%x", text_tail_padding)
 #             self.instBin += b"\x90" * text_tail_padding
 #
 #         total_emitted = len(self.instBin) - text_emit_start
@@ -1484,7 +2980,407 @@ class BinaryBuilder():
 #             )
 #
 
-    def patchCodeSection(self, sectionChunk):  # wjw-mod 7.1 fix10
+    # ------------------------------------------------------------
+    # Original patchCodeSection kept for reference.  # wjw-mod 2026-07-07 fix13
+    # ------------------------------------------------------------
+#     def patchCodeSection(self, sectionChunk):  # wjw-add 2026-07-06
+#         """
+#         Patch .text in delete mode using a unified and indexed text-fixup view.
+#
+#         Correctness goals kept from fix3/fix9:
+#         - Prefix/tail are patched from all known .text fixup sources.
+#         - Kept BBs are also patched from all known .text fixup sources, not only
+#           from BBL.Fixups.
+#         - Address-like fixups are recomputed with the final padding-aware VA map.
+#         - .text tail padding is emitted exactly once here.
+#
+#         Performance goals added in fix7/fix10:
+#         - all_text_fixups is built and sorted once.
+#         - per-region lookup uses bisect instead of scanning the whole fixup list.
+#         - per-fixup verbose logging is kept commented out.
+#         """
+#         import bisect  # wjw-add 2026-07-06 fix10
+#
+#         textSection = sectionChunk
+#         text_emit_start = len(self.instBin)  # wjw-add 2026-07-06 fix10
+#         text_va_base = int(self.EP.getSectionVA(C.SEC_TEXT))  # wjw-add 2026-07-06 fix11
+#         debug_text_fixups = os.environ.get('WJW_TEXT_FIXUP_DEBUG', '0') not in ('0', '', 'false', 'False')  # wjw-add 2026-07-06 fix11
+#         strict_text_fixups = os.environ.get('WJW_TEXT_FIXUP_STRICT', '0') not in ('0', '', 'false', 'False')  # wjw-add 2026-07-06 fix11
+#
+#         shrink_begin = int(self.EI.shrinkObjStartFromText)
+#         shrink_end = int(self.EI.shrinkObjStartFromText + self.EI.shrinkedObjSize)
+#
+#         logging.info(
+#             "[TEXT-DEBUG] text_size=0x%x shrink_begin=0x%x shrink_end=0x%x prefix=0x%x tail=0x%x",
+#             len(textSection),
+#             shrink_begin,
+#             shrink_end,
+#             shrink_begin,
+#             len(textSection) - shrink_end,
+#         )
+#
+#         kept = sorted(self.keptBBContainer, key=lambda b: int(b.offsetFromSection))
+#
+#         def _fixup_key(FI):  # wjw-add 2026-07-06 fix10
+#             # One encoded location should be patched at most once.  Some
+#             # metadata paths may expose the same fixup both globally and via
+#             # BBL.Fixups, and the VA field can differ in stale/orphan cases.
+#             # Deduplicate primarily by encoded offset and width.  # wjw-mod 2026-07-06 fix10
+#             return (
+#                 int(getattr(FI, 'offset', -1)),
+#                 int(getattr(FI, 'derefSz', 0)),
+#             )
+#
+#         def _fixup_score(FI):  # wjw-add 2026-07-06 fix10
+#             score = 0
+#             if getattr(FI, 'newRefVal', None) is not None:
+#                 score += 8
+#             if getattr(FI, 'refBB', None) is not None:
+#                 score += 4
+#             if hasattr(FI, 'refTo') and self._is_address_like_value(getattr(FI, 'refTo', 0)):
+#                 score += 2
+#             if getattr(FI, 'target', None):
+#                 score += 1
+#             return score
+#
+#         def collect_all_text_fixups():  # wjw-add 2026-07-06 fix10
+#             candidates = []
+#
+#             for attr in ('fixupsInText', 'fixupsOrphan', 'fixupsSpecial'):
+#                 for FI in getattr(self, attr, []) or []:
+#                     candidates.append(FI)
+#
+#             for BBL in kept:
+#                 for FI in getattr(BBL, 'Fixups', []) or []:
+#                     candidates.append(FI)
+#
+#             best = {}
+#             text_size = len(textSection)
+#
+#             for FI in candidates:
+#                 try:
+#                     off = int(getattr(FI, 'offset'))
+#                     deref_sz = int(getattr(FI, 'derefSz'))
+#                 except Exception:
+#                     continue
+#
+#                 if off < 0 or deref_sz <= 0:
+#                     continue
+#
+#                 if off + deref_sz > text_size:
+#                     logging.warning(
+#                         "[TextFixup] skip out-of-.text fixup: off=0x%x size=%d text_size=0x%x",
+#                         off, deref_sz, text_size,
+#                     )
+#                     continue
+#
+#                 key = _fixup_key(FI)
+#                 old = best.get(key)
+#                 if old is None or _fixup_score(FI) > _fixup_score(old):
+#                     best[key] = FI
+#
+#             out = sorted(best.values(), key=lambda x: (int(x.offset), int(x.derefSz)))
+#             logging.info("[TEXT-DEBUG] unified text fixups: %d", len(out))
+#             return out
+#
+#         all_text_fixups = collect_all_text_fixups()
+#         all_text_fixup_offsets = [int(FI.offset) for FI in all_text_fixups]  # wjw-add 2026-07-06 fix10
+#
+#         def get_fixups_for_region(start, end):  # wjw-mod 2026-07-06 fix10
+#             if start >= end or not all_text_fixups:
+#                 return []
+#
+#             left = bisect.bisect_left(all_text_fixup_offsets, start)
+#             right = bisect.bisect_left(all_text_fixup_offsets, end)
+#
+#             rel = []
+#             for FI in all_text_fixups[left:right]:
+#                 off = int(FI.offset)
+#                 deref_sz = int(FI.derefSz)
+#                 if start <= off and off + deref_sz <= end:
+#                     rel.append(FI)
+#             return rel
+#
+#         def compute_text_fixup_value(FI, tag, new_operand_va=None):  # wjw-add 2026-07-06 fix11
+#             fallback = getattr(FI, 'newRefVal', None)
+#             newRefVal = self._compute_fixup_new_ref_value(
+#                 FI,
+#                 fallback,
+#                 new_operand_va=new_operand_va,
+#             )
+#
+#             if newRefVal is None:
+#                 logging.warning(
+#                     "[%s] fixup has no computed value; keep original bytes: off=0x%x VA=0x%x target=%s",
+#                     tag,
+#                     int(getattr(FI, 'offset', 0)),
+#                     int(getattr(FI, 'VA', 0)),
+#                     str(getattr(FI, 'target', '')),
+#                 )
+#                 return None
+#
+#             return newRefVal
+#
+#         patch_stats = {  # wjw-add 2026-07-06 fix10
+#             'patched': 0,
+#             'unchanged': 0,
+#             'kept_original': 0,
+#             'overlap_skipped': 0,
+#             'regions': 0,
+#             'regions_with_fixups': 0,
+#             'fixup_candidates_visited': 0,
+#         }
+#
+#         def emit_region_with_fixups(start, end, tag):  # wjw-mod 2026-07-06 fix10
+#             if start >= end:
+#                 return 0
+#
+#             patch_stats['regions'] += 1
+#             rel = get_fixups_for_region(start, end)
+#             patch_stats['fixup_candidates_visited'] += len(rel)
+#
+#             if not rel:
+#                 self.instBin += textSection[start:end]
+#                 return end - start
+#
+#             patch_stats['regions_with_fixups'] += 1
+#             pos = start
+#             emitted = 0
+#
+#             for FI in rel:
+#                 off = int(FI.offset)
+#                 deref_sz = int(FI.derefSz)
+#
+#                 if off < pos:
+#                     patch_stats['overlap_skipped'] += 1
+#                     # Verbose per-fixup logging is intentionally disabled for
+#                     # benchmark performance.  Re-enable only when debugging an
+#                     # individual .text fixup.  # wjw-mod 2026-07-06 fix10
+#                     # logging.debug(
+#                     #     "[%s] overlapping text fixup skipped: off=0x%x pos=0x%x size=%d",
+#                     #     tag, off, pos, deref_sz,
+#                     # )
+#                     continue
+#
+#                 self.instBin += textSection[pos:off]
+#                 emitted += off - pos
+#
+#                 # After copying bytes up to FI.offset, the current output cursor
+#                 # is exactly the final encoded-operand position in the new .text.
+#                 # Use it for PC-relative fixups instead of deriving the source
+#                 # address only from ranges.  # wjw-add 2026-07-06 fix11
+#                 new_operand_va = text_va_base + (len(self.instBin) - text_emit_start)
+#
+#                 if debug_text_fixups:
+#                     mapped_new_operand_va = None
+#                     try:
+#                         if getattr(self, '_delete_shift_va', None) is not None:
+#                             mapped_new_operand_va = self._delete_shift_va(int(getattr(FI, 'VA', 0)))
+#                     except Exception:
+#                         mapped_new_operand_va = None
+#                     if mapped_new_operand_va != new_operand_va:
+#                         logging.warning(
+#                             "[TEXT-FIXUP-SRC-MISMATCH] tag=%s off=0x%x oldVA=0x%x mappedNewVA=%s actualNewVA=0x%x reloc=%s target=%s",
+#                             tag,
+#                             off,
+#                             int(getattr(FI, 'VA', 0)),
+#                             'None' if mapped_new_operand_va is None else hex(int(mapped_new_operand_va)),
+#                             int(new_operand_va),
+#                             str(getattr(FI, 'reloc_type', '')),
+#                             str(getattr(FI, 'target', '')),
+#                         )
+#
+#                 newRefVal = compute_text_fixup_value(FI, tag, new_operand_va=new_operand_va)
+#                 if newRefVal is None:
+#                     patch_stats['kept_original'] += 1
+#                     self.instBin += textSection[off:off + deref_sz]
+#                 else:
+#                     try:
+#                         new_bytes = struct.pack(self.getFormat(deref_sz), newRefVal)
+#                     except struct.error:
+#                         logging.critical(
+#                             "[%s] struct.pack failed: derefSz=%d newRefVal=%s off=0x%x VA=0x%x",
+#                             tag, deref_sz, str(newRefVal), off, int(getattr(FI, 'VA', 0)),
+#                         )
+#                         raise
+#
+#                     _log_pcrel_probe('metadata-selected-patched-value', tag, off, off + deref_sz, new_operand_va=new_operand_va, FI=FI, new_bytes=new_bytes)  # wjw-add 2026-07-07
+
+                    # Optional PC-relative self-check: after encoding, decode
+#                     # the target from the final operand VA and compare it with
+#                     # the remapped FI.refTo.  This catches cases like pdftohtml's
+#                     # call strlen@plt jumping into .dynstr.  # wjw-add 2026-07-06 fix11
+#                     try:
+#                         reloc_num = getattr(FI, 'reloc_type_num', None)
+#                         if reloc_num is None:
+#                             reloc_num = (int(getattr(FI, 'type_bits', 0)) >> 16) & 0xFFFF
+#                         is_pc_relative = bool(getattr(FI, 'isRela', False)) or reloc_num in getattr(C, 'X64_PC_REL_RELOCS_NUM', set())
+#                         old_ref = int(getattr(FI, 'refTo')) if hasattr(FI, 'refTo') else None
+#                         if is_pc_relative and old_ref is not None and self._is_address_like_value(old_ref):
+#                             expected_target = self._delete_shift_va(old_ref) if getattr(self, '_delete_shift_va', None) is not None else old_ref
+#                             signed_val = struct.unpack(self.getFormat(deref_sz), new_bytes)[0]
+#                             decoded_target = int(new_operand_va) + int(deref_sz) + int(signed_val)
+#                             if expected_target is not None and int(decoded_target) != int(expected_target):
+#                                 msg = (
+#                                     "[TEXT-PCREL-VERIFY-FAIL] tag=%s off=0x%x oldVA=0x%x newOperandVA=0x%x "
+#                                     "decodedTarget=0x%x expectedTarget=0x%x reloc=%s target=%s"
+#                                     % (
+#                                         tag,
+#                                         off,
+#                                         int(getattr(FI, 'VA', 0)),
+#                                         int(new_operand_va),
+#                                         int(decoded_target),
+#                                         int(expected_target),
+#                                         str(getattr(FI, 'reloc_type', '')),
+#                                         str(getattr(FI, 'target', '')),
+#                                     )
+#                                 )
+#                                 if strict_text_fixups:
+#                                     raise RuntimeError(msg)
+#                                 logging.warning(msg)
+#                     except RuntimeError:
+#                         raise
+#                     except Exception as e:
+#                         if debug_text_fixups:
+#                             logging.warning(
+#                                 "[%s] text PC-relative verify skipped: off=0x%x err=%s",
+#                                 tag, off, str(e),
+#                             )
+#
+#                     self.instBin += new_bytes
+#
+#                     old_bytes = textSection[off:off + deref_sz]
+#                     if old_bytes != new_bytes:
+#                         patch_stats['patched'] += 1
+#                         if debug_text_fixups:
+#                             logging.warning(
+#                                 "[TEXT-FIXUP-PATCHED] tag=%s off=0x%x oldVA=0x%x newOperandVA=0x%x size=%d old=%s new=%s reloc=%s target=%s",
+#                                 tag,
+#                                 off,
+#                                 int(getattr(FI, 'VA', 0)),
+#                                 int(new_operand_va),
+#                                 deref_sz,
+#                                 old_bytes.hex(),
+#                                 new_bytes.hex(),
+#                                 str(getattr(FI, 'reloc_type', '')),
+#                                 str(getattr(FI, 'target', '')),
+#                             )
+#                     else:
+#                         patch_stats['unchanged'] += 1
+#
+#                 emitted += deref_sz
+#                 pos = off + deref_sz
+#
+#             self.instBin += textSection[pos:end]
+#             emitted += end - pos
+#             return emitted
+#
+#         # Step 1) prefix: [0, shrink_begin)
+#         before_prefix = len(self.instBin)
+#         emitted_prefix = emit_region_with_fixups(0, shrink_begin, tag='TextPrefix')
+#         after_prefix = len(self.instBin)
+#
+#         logging.info(
+#             "[TEXT-DEBUG] TextPrefix emitted=0x%x expected=0x%x",
+#             after_prefix - before_prefix,
+#             shrink_begin,
+#         )
+#
+#         if after_prefix - before_prefix != shrink_begin or emitted_prefix != shrink_begin:
+#             raise RuntimeError(
+#                 "[TEXT-DEBUG] TextPrefix size mismatch: expected=0x%x actual=0x%x emitted=0x%x"
+#                 % (shrink_begin, after_prefix - before_prefix, emitted_prefix)
+#             )
+#
+#         # Step 2) kept BBs in shrink area.
+#         before_bbls = len(self.instBin)
+#         kept_count = 0  # wjw-add 2026-07-06 fix10
+#
+#         for BBL in kept:
+#             secOff = int(BBL.offsetFromSection)
+#             secEnd = secOff + int(BBL.size)
+#
+#             if secOff < shrink_begin or secEnd > shrink_end:
+#                 logging.warning(
+#                     "[TextBB] kept BB outside shrink object range: [0x%x,0x%x), shrink=[0x%x,0x%x)",
+#                     secOff, secEnd, shrink_begin, shrink_end,
+#                 )
+#
+#             emitted = emit_region_with_fixups(secOff, secEnd, tag='TextBB')
+#             if emitted != int(BBL.size):
+#                 raise RuntimeError(
+#                     "[TEXT-DEBUG] TextBB size mismatch at off=0x%x: expected=0x%x emitted=0x%x"
+#                     % (secOff, int(BBL.size), emitted)
+#                 )
+#
+#             kept_count += 1
+#
+#         after_bbls = len(self.instBin)
+#         expected_kept = sum(int(BBL.size) for BBL in kept)
+#
+#         logging.info(
+#             "[TEXT-DEBUG] KeptBBs emitted=0x%x expected=0x%x kept_count=%d",
+#             after_bbls - before_bbls,
+#             expected_kept,
+#             kept_count,
+#         )
+#
+#         if after_bbls - before_bbls != expected_kept:
+#             raise RuntimeError(
+#                 "[TEXT-DEBUG] KeptBBs size mismatch: expected=0x%x actual=0x%x"
+#                 % (expected_kept, after_bbls - before_bbls)
+#             )
+#
+#         # Step 3) tail: [shrink_end, len(.text))
+#         before_tail = len(self.instBin)
+#         expected_tail = len(textSection) - shrink_end
+#         emitted_tail = emit_region_with_fixups(shrink_end, len(textSection), tag='TextTail')
+#         after_tail = len(self.instBin)
+#
+#         logging.info(
+#             "[TEXT-DEBUG] TextTail emitted=0x%x expected=0x%x",
+#             after_tail - before_tail,
+#             expected_tail,
+#         )
+#
+#         if after_tail - before_tail != expected_tail or emitted_tail != expected_tail:
+#             raise RuntimeError(
+#                 "[TEXT-DEBUG] TextTail size mismatch: expected=0x%x actual=0x%x emitted=0x%x"
+#                 % (expected_tail, after_tail - before_tail, emitted_tail)
+#             )
+#
+#         text_tail_padding = int(getattr(self, '_text_tail_padding', 0) or 0)
+#         if text_tail_padding:
+#             logging.info("[layout-align] append .text tail NOP padding: 0x%x", text_tail_padding)
+#             self.instBin += b'\x90' * text_tail_padding
+#
+#         total_emitted = len(self.instBin) - text_emit_start
+#         expected_total = shrink_begin + expected_kept + expected_tail + text_tail_padding
+#
+#         logging.info(
+#             "[TEXT-DEBUG] text fixup summary: patched=%d unchanged=%d kept_original=%d overlap_skipped=%d regions=%d regions_with_fixups=%d fixups_visited=%d",
+#             patch_stats['patched'],
+#             patch_stats['unchanged'],
+#             patch_stats['kept_original'],
+#             patch_stats['overlap_skipped'],
+#             patch_stats['regions'],
+#             patch_stats['regions_with_fixups'],
+#             patch_stats['fixup_candidates_visited'],
+#         )
+#
+#         logging.info(
+#             "[TEXT-DEBUG] text total emitted=0x%x expected=0x%x",
+#             total_emitted,
+#             expected_total,
+#         )
+#
+#         if total_emitted != expected_total:
+#             raise RuntimeError(
+#                 "[TEXT-DEBUG] .text emitted size mismatch: expected=0x%x actual=0x%x"
+#                 % (expected_total, total_emitted)
+#             )
+
+    def patchCodeSection(self, sectionChunk):  # wjw-add 2026-07-07
         """
         Patch .text in delete mode using a unified and indexed text-fixup view.
 
@@ -1500,10 +3396,34 @@ class BinaryBuilder():
         - per-region lookup uses bisect instead of scanning the whole fixup list.
         - per-fixup verbose logging is kept commented out.
         """
-        import bisect  # wjw-add 7.1 fix10
+        import bisect  # wjw-add 2026-07-06 fix10
 
         textSection = sectionChunk
-        text_emit_start = len(self.instBin)  # wjw-add 7.1 fix10
+        text_emit_start = len(self.instBin)  # wjw-add 2026-07-06 fix10
+        text_va_base = int(self.EP.getSectionVA(C.SEC_TEXT))  # wjw-add 2026-07-06 fix11
+        debug_text_fixups = os.environ.get('TEXT_FIXUP_DEBUG', os.environ.get('WJW_TEXT_FIXUP_DEBUG', '0')) not in ('0', '', 'false', 'False')  # wjw-add 2026-07-07 fix13
+        strict_text_fixups = os.environ.get('TEXT_FIXUP_STRICT', os.environ.get('WJW_TEXT_FIXUP_STRICT', '0')) not in ('0', '', 'false', 'False')  # wjw-add 2026-07-07 fix13
+        trace_fixup_offset_s = os.environ.get('TEXT_FIXUP_TRACE_OFFSET', os.environ.get('WJW_TEXT_FIXUP_TRACE_OFFSET', ''))  # wjw-add 2026-07-07 fix13
+        trace_fixup_offset = None  # wjw-add 2026-07-07 fix13
+        if trace_fixup_offset_s:  # wjw-add 2026-07-07 fix13
+            try:  # wjw-add 2026-07-07 fix13
+                trace_fixup_offset = int(trace_fixup_offset_s, 0)  # wjw-add 2026-07-07 fix13
+            except Exception:  # wjw-add 2026-07-07 fix13
+                trace_fixup_offset = None  # wjw-add 2026-07-07 fix13
+
+        # wjw-add 2026-07-07
+        # Diagnostic-only probe for a suspected PC-relative operand offset.
+        # This does not special-case pdftohtml/copyString/strlen and does not
+        # repair bytes.  It only classifies whether a given old .text operand
+        # offset is handled by metadata fixups or is copied raw after layout
+        # movement.
+        probe_offset_s = os.environ.get('TEXT_PCREL_PROBE_OFFSET', trace_fixup_offset_s)
+        probe_offset = None
+        if probe_offset_s:
+            try:
+                probe_offset = int(probe_offset_s, 0)
+            except Exception:
+                probe_offset = None
 
         shrink_begin = int(self.EI.shrinkObjStartFromText)
         shrink_end = int(self.EI.shrinkObjStartFromText + self.EI.shrinkedObjSize)
@@ -1519,29 +3439,57 @@ class BinaryBuilder():
 
         kept = sorted(self.keptBBContainer, key=lambda b: int(b.offsetFromSection))
 
-        def _fixup_key(FI):  # wjw-add 7.1 fix10
+        def _fixup_key(FI):  # wjw-add 2026-07-06 fix10
             # One encoded location should be patched at most once.  Some
             # metadata paths may expose the same fixup both globally and via
             # BBL.Fixups, and the VA field can differ in stale/orphan cases.
-            # Deduplicate primarily by encoded offset and width.  # wjw-mod 7.1 fix10
+            # Deduplicate primarily by encoded offset and width.  # wjw-mod 2026-07-06 fix10
             return (
                 int(getattr(FI, 'offset', -1)),
                 int(getattr(FI, 'derefSz', 0)),
             )
 
-        def _fixup_score(FI):  # wjw-add 7.1 fix10
+        def _fixup_score(FI):  # wjw-add 2026-07-07 fix13
+            # Prefer records that can be recomputed from a real target over
+            # records that only carry a precomputed newRefVal.  A stale duplicate
+            # with old/newRefVal can otherwise win and preserve an old rel32.
             score = 0
-            if getattr(FI, 'newRefVal', None) is not None:
+
+            reloc_num = getattr(FI, 'reloc_type_num', None)
+            if reloc_num is None:
+                try:
+                    reloc_num = (int(getattr(FI, 'type_bits', 0)) >> 16) & 0xFFFF
+                except Exception:
+                    reloc_num = None
+
+            is_pc_relative = (
+                bool(getattr(FI, 'isRela', False))
+                or reloc_num in getattr(C, 'X64_PC_REL_RELOCS_NUM', set())
+            )
+
+            has_address_ref = False
+            if hasattr(FI, 'refTo'):
+                try:
+                    has_address_ref = self._is_address_like_value(int(FI.refTo))
+                except Exception:
+                    has_address_ref = False
+
+            if has_address_ref:
+                score += 64
+            if is_pc_relative:
+                score += 32
+            if reloc_num is not None:
+                score += 16
+            if getattr(FI, 'target', None):
                 score += 8
             if getattr(FI, 'refBB', None) is not None:
                 score += 4
-            if hasattr(FI, 'refTo') and self._wjw_is_address_like_value(getattr(FI, 'refTo', 0)):
-                score += 2
-            if getattr(FI, 'target', None):
+            if getattr(FI, 'newRefVal', None) is not None:
                 score += 1
+
             return score
 
-        def collect_all_text_fixups():  # wjw-add 7.1 fix10
+        def collect_all_text_fixups():  # wjw-add 2026-07-06 fix10
             candidates = []
 
             for attr in ('fixupsInText', 'fixupsOrphan', 'fixupsSpecial'):
@@ -1578,13 +3526,228 @@ class BinaryBuilder():
                     best[key] = FI
 
             out = sorted(best.values(), key=lambda x: (int(x.offset), int(x.derefSz)))
+
+            if debug_text_fixups and trace_fixup_offset is not None:  # wjw-add 2026-07-07 fix13
+                traced = [FI for FI in candidates if int(getattr(FI, 'offset', -1)) == trace_fixup_offset]  # wjw-add 2026-07-07 fix13
+                logging.warning(  # wjw-add 2026-07-07 fix13
+                    "[TEXT-FIXUP-TRACE] offset=0x%x candidate_count=%d",  # wjw-add 2026-07-07 fix13
+                    trace_fixup_offset, len(traced)  # wjw-add 2026-07-07 fix13
+                )  # wjw-add 2026-07-07 fix13
+                for idx, cand in enumerate(traced):  # wjw-add 2026-07-07 fix13
+                    logging.warning(  # wjw-add 2026-07-07 fix13
+                        "[TEXT-FIXUP-TRACE] cand=%d score=%d off=0x%x VA=0x%x derefSz=%s derefVal=%s refTo=%s newRefVal=%s reloc=%s target=%s",  # wjw-add 2026-07-07 fix13
+                        idx, _fixup_score(cand), int(getattr(cand, 'offset', -1)), int(getattr(cand, 'VA', 0)),  # wjw-add 2026-07-07 fix13
+                        str(getattr(cand, 'derefSz', '')), str(getattr(cand, 'derefVal', '')),  # wjw-add 2026-07-07 fix13
+                        str(getattr(cand, 'refTo', '')), str(getattr(cand, 'newRefVal', '')),  # wjw-add 2026-07-07 fix13
+                        str(getattr(cand, 'reloc_type', '')), str(getattr(cand, 'target', ''))  # wjw-add 2026-07-07 fix13
+                    )  # wjw-add 2026-07-07 fix13
+                selected = best.get((trace_fixup_offset, 4)) or best.get((trace_fixup_offset, 8)) or best.get((trace_fixup_offset, 1)) or best.get((trace_fixup_offset, 2))  # wjw-add 2026-07-07 fix13
+                if selected is not None:  # wjw-add 2026-07-07 fix13
+                    logging.warning(  # wjw-add 2026-07-07 fix13
+                        "[TEXT-FIXUP-TRACE] selected score=%d off=0x%x VA=0x%x derefSz=%s derefVal=%s refTo=%s newRefVal=%s reloc=%s target=%s",  # wjw-add 2026-07-07 fix13
+                        _fixup_score(selected), int(getattr(selected, 'offset', -1)), int(getattr(selected, 'VA', 0)),  # wjw-add 2026-07-07 fix13
+                        str(getattr(selected, 'derefSz', '')), str(getattr(selected, 'derefVal', '')),  # wjw-add 2026-07-07 fix13
+                        str(getattr(selected, 'refTo', '')), str(getattr(selected, 'newRefVal', '')),  # wjw-add 2026-07-07 fix13
+                        str(getattr(selected, 'reloc_type', '')), str(getattr(selected, 'target', ''))  # wjw-add 2026-07-07 fix13
+                    )  # wjw-add 2026-07-07 fix13
+
             logging.info("[TEXT-DEBUG] unified text fixups: %d", len(out))
             return out
 
         all_text_fixups = collect_all_text_fixups()
-        all_text_fixup_offsets = [int(FI.offset) for FI in all_text_fixups]  # wjw-add 7.1 fix10
+        all_text_fixup_offsets = [int(FI.offset) for FI in all_text_fixups]  # wjw-add 2026-07-06 fix10
 
-        def get_fixups_for_region(start, end):  # wjw-mod 7.1 fix10
+        # wjw-add 2026-07-07
+        probe_state = {
+            'enabled': probe_offset is not None,
+            'seen_region': False,
+            'metadata_candidate': False,
+            'metadata_patched': False,
+            'raw_copy_seen': False,
+            'status': 'DISABLED' if probe_offset is None else 'NOT_SEEN',
+        }
+
+        def _section_name_for_va(va):  # wjw-add 2026-07-07
+            try:
+                v = int(va)
+                for sec in self.EP.elf.iter_sections():
+                    start_va = int(sec['sh_addr'] or 0)
+                    size = int(sec['sh_size'] or 0)
+                    if size <= 0:
+                        continue
+                    if start_va <= v < start_va + size:
+                        return sec.name
+            except Exception:
+                pass
+            return 'UNKNOWN'
+
+        def _is_executable_va(va):  # wjw-add 2026-07-07
+            try:
+                v = int(va)
+                for sec in self.EP.elf.iter_sections():
+                    start_va = int(sec['sh_addr'] or 0)
+                    size = int(sec['sh_size'] or 0)
+                    flags = int(sec['sh_flags'] or 0)
+                    if size <= 0:
+                        continue
+                    if start_va <= v < start_va + size:
+                        return bool(flags & 0x4), sec.name
+            except Exception:
+                pass
+            return False, 'UNKNOWN'
+
+        def _remap_probe_target(old_target):  # wjw-add 2026-07-07
+            try:
+                old_target = int(old_target)
+                if getattr(self, '_delete_shift_va', None) is not None:
+                    mapped = self._delete_shift_va(old_target)
+                    if mapped is not None:
+                        return int(mapped)
+            except Exception:
+                pass
+            return int(old_target)
+
+        def _decode_direct_pcrel_probe(operand_off):  # wjw-add 2026-07-07
+            # Decode only common x86-64 direct rel32 control-flow encodings
+            # at a known operand offset: E8/E9 disp32 and 0F 8? disp32.
+            try:
+                off = int(operand_off)
+                if off < 0 or off + 4 > len(textSection):
+                    return None
+                if off >= 1 and textSection[off - 1] in (0xE8, 0xE9):
+                    instr_off = off - 1
+                    opcode = textSection[instr_off]
+                    kind = 'call_rel32' if opcode == 0xE8 else 'jmp_rel32'
+                elif off >= 2 and textSection[off - 2] == 0x0F and 0x80 <= textSection[off - 1] <= 0x8F:
+                    instr_off = off - 2
+                    opcode = (textSection[off - 2] << 8) | textSection[off - 1]
+                    kind = 'jcc_rel32'
+                else:
+                    return None
+
+                old_bytes = textSection[off:off + 4]
+                old_disp = struct.unpack('<i', old_bytes)[0]
+                old_operand_va = text_va_base + off
+                old_instr_va = text_va_base + instr_off
+                old_target = old_operand_va + 4 + old_disp
+                return {
+                    'kind': kind,
+                    'opcode': opcode,
+                    'instr_off': instr_off,
+                    'operand_off': off,
+                    'old_operand_va': old_operand_va,
+                    'old_instr_va': old_instr_va,
+                    'old_bytes': old_bytes,
+                    'old_disp': old_disp,
+                    'old_target': old_target,
+                }
+            except Exception:
+                return None
+
+        def _log_pcrel_probe(stage, tag, start, end, new_operand_va=None, FI=None, new_bytes=None):  # wjw-add 2026-07-07
+            if probe_offset is None:
+                return
+            try:
+                off = int(probe_offset)
+                start = int(start)
+                end = int(end)
+                if not (start <= off and off + 4 <= end):
+                    return
+
+                probe_state['seen_region'] = True
+                decoded = _decode_direct_pcrel_probe(off)
+                if decoded is None:
+                    probe_state['status'] = 'NOT_DIRECT_REL32_AT_OPERAND'
+                    logging.warning(
+                        "[TEXT-PCREL-PROBE] stage=%s tag=%s oldOperandOff=0x%x region=[0x%x,0x%x) status=NOT_DIRECT_REL32_AT_OPERAND bytes=%s",
+                        stage, tag, off, start, end, textSection[off:off + 4].hex(),
+                    )
+                    return
+
+                if new_operand_va is None:
+                    # If the probe is inside a raw copied gap, derive its final
+                    # output operand VA from the current output cursor plus the
+                    # distance from the gap start to the probe operand.
+                    new_operand_va = text_va_base + (len(self.instBin) - text_emit_start) + (off - start)
+
+                exec_target, old_target_sec = _is_executable_va(decoded['old_target'])
+                expected_target = _remap_probe_target(decoded['old_target']) if exec_target else decoded['old_target']
+                expected_disp = int(expected_target) - (int(new_operand_va) + 4)
+                expected_in_i32 = -(1 << 31) <= expected_disp <= (1 << 31) - 1
+                expected_bytes = struct.pack('<i', expected_disp) if expected_in_i32 else b''
+
+                actual_bytes = new_bytes if new_bytes is not None else decoded['old_bytes']
+                actual_disp = struct.unpack('<i', actual_bytes)[0]
+                actual_target = int(new_operand_va) + 4 + int(actual_disp)
+                actual_sec = _section_name_for_va(actual_target)
+
+                metadata = FI is not None
+                if metadata:
+                    probe_state['metadata_candidate'] = True
+                else:
+                    probe_state['raw_copy_seen'] = True
+
+                if metadata and new_bytes is not None and actual_bytes != decoded['old_bytes']:
+                    probe_state['metadata_patched'] = True
+
+                if not exec_target:
+                    status = 'SKIP_NON_EXEC_OLD_TARGET'
+                elif not expected_in_i32:
+                    status = 'EXPECTED_DISP_OUT_OF_I32'
+                elif int(actual_target) == int(expected_target):
+                    status = 'OK'
+                elif metadata:
+                    status = 'METADATA_WRONG_TARGET'
+                else:
+                    status = 'MISSED_METADATA_RAW_COPY'
+
+                probe_state['status'] = status
+
+                logging.warning(
+                    "[TEXT-PCREL-PROBE] stage=%s tag=%s oldOperandOff=0x%x oldInstrOff=0x%x kind=%s "
+                    "oldInstrVA=0x%x oldOperandVA=0x%x newOperandVA=0x%x oldBytes=%s actualBytes=%s "
+                    "expectedBytes=%s oldTarget=0x%x oldTargetSec=%s expectedTarget=0x%x actualTarget=0x%x actualTargetSec=%s "
+                    "metadata=%s status=%s",
+                    stage,
+                    tag,
+                    off,
+                    int(decoded['instr_off']),
+                    decoded['kind'],
+                    int(decoded['old_instr_va']),
+                    int(decoded['old_operand_va']),
+                    int(new_operand_va),
+                    decoded['old_bytes'].hex(),
+                    actual_bytes.hex(),
+                    expected_bytes.hex() if expected_bytes else 'OUT_OF_I32',
+                    int(decoded['old_target']),
+                    old_target_sec,
+                    int(expected_target),
+                    int(actual_target),
+                    actual_sec,
+                    'yes' if metadata else 'no',
+                    status,
+                )
+
+                if FI is not None:
+                    logging.warning(
+                        "[TEXT-PCREL-PROBE-FI] off=0x%x VA=0x%x derefSz=%s derefVal=%s refTo=%s newRefVal=%s reloc=%s target=%s score=%s",
+                        int(getattr(FI, 'offset', -1)),
+                        int(getattr(FI, 'VA', 0)),
+                        str(getattr(FI, 'derefSz', '')),
+                        str(getattr(FI, 'derefVal', '')),
+                        str(getattr(FI, 'refTo', '')),
+                        str(getattr(FI, 'newRefVal', '')),
+                        str(getattr(FI, 'reloc_type', '')),
+                        str(getattr(FI, 'target', '')),
+                        str(_fixup_score(FI)),
+                    )
+            except Exception as e:
+                logging.warning(
+                    "[TEXT-PCREL-PROBE] stage=%s tag=%s oldOperandOff=%s status=PROBE_ERROR err=%s",
+                    stage, tag, str(probe_offset), str(e),
+                )
+
+        def get_fixups_for_region(start, end):  # wjw-mod 2026-07-06 fix10
             if start >= end or not all_text_fixups:
                 return []
 
@@ -1599,9 +3762,13 @@ class BinaryBuilder():
                     rel.append(FI)
             return rel
 
-        def compute_text_fixup_value(FI, tag):  # wjw-add 7.1 fix10
+        def compute_text_fixup_value(FI, tag, new_operand_va=None):  # wjw-add 2026-07-06 fix11
             fallback = getattr(FI, 'newRefVal', None)
-            newRefVal = self._wjw_compute_fixup_new_ref_val(FI, fallback)
+            newRefVal = self._compute_fixup_new_ref_value(
+                FI,
+                fallback,
+                new_operand_va=new_operand_va,
+            )
 
             if newRefVal is None:
                 logging.warning(
@@ -1615,7 +3782,7 @@ class BinaryBuilder():
 
             return newRefVal
 
-        patch_stats = {  # wjw-add 7.1 fix10
+        patch_stats = {  # wjw-add 2026-07-06 fix10
             'patched': 0,
             'unchanged': 0,
             'kept_original': 0,
@@ -1625,7 +3792,7 @@ class BinaryBuilder():
             'fixup_candidates_visited': 0,
         }
 
-        def emit_region_with_fixups(start, end, tag):  # wjw-mod 7.1 fix10
+        def emit_region_with_fixups(start, end, tag):  # wjw-mod 2026-07-06 fix10
             if start >= end:
                 return 0
 
@@ -1634,6 +3801,7 @@ class BinaryBuilder():
             patch_stats['fixup_candidates_visited'] += len(rel)
 
             if not rel:
+                _log_pcrel_probe('raw-region-no-fixups', tag, start, end)  # wjw-add 2026-07-07
                 self.instBin += textSection[start:end]
                 return end - start
 
@@ -1649,19 +3817,46 @@ class BinaryBuilder():
                     patch_stats['overlap_skipped'] += 1
                     # Verbose per-fixup logging is intentionally disabled for
                     # benchmark performance.  Re-enable only when debugging an
-                    # individual .text fixup.  # wjw-mod 7.1 fix10
+                    # individual .text fixup.  # wjw-mod 2026-07-06 fix10
                     # logging.debug(
                     #     "[%s] overlapping text fixup skipped: off=0x%x pos=0x%x size=%d",
                     #     tag, off, pos, deref_sz,
                     # )
                     continue
 
+                _log_pcrel_probe('raw-gap-before-fixup', tag, pos, off)  # wjw-add 2026-07-07
                 self.instBin += textSection[pos:off]
                 emitted += off - pos
 
-                newRefVal = compute_text_fixup_value(FI, tag)
+                # After copying bytes up to FI.offset, the current output cursor
+                # is exactly the final encoded-operand position in the new .text.
+                # Use it for PC-relative fixups instead of deriving the source
+                # address only from ranges.  # wjw-add 2026-07-06 fix11
+                new_operand_va = text_va_base + (len(self.instBin) - text_emit_start)
+
+                if debug_text_fixups:
+                    mapped_new_operand_va = None
+                    try:
+                        if getattr(self, '_delete_shift_va', None) is not None:
+                            mapped_new_operand_va = self._delete_shift_va(int(getattr(FI, 'VA', 0)))
+                    except Exception:
+                        mapped_new_operand_va = None
+                    if mapped_new_operand_va != new_operand_va:
+                        logging.warning(
+                            "[TEXT-FIXUP-SRC-MISMATCH] tag=%s off=0x%x oldVA=0x%x mappedNewVA=%s actualNewVA=0x%x reloc=%s target=%s",
+                            tag,
+                            off,
+                            int(getattr(FI, 'VA', 0)),
+                            'None' if mapped_new_operand_va is None else hex(int(mapped_new_operand_va)),
+                            int(new_operand_va),
+                            str(getattr(FI, 'reloc_type', '')),
+                            str(getattr(FI, 'target', '')),
+                        )
+
+                newRefVal = compute_text_fixup_value(FI, tag, new_operand_va=new_operand_va)
                 if newRefVal is None:
                     patch_stats['kept_original'] += 1
+                    _log_pcrel_probe('metadata-selected-keep-original', tag, off, off + deref_sz, new_operand_va=new_operand_va, FI=FI)  # wjw-add 2026-07-07
                     self.instBin += textSection[off:off + deref_sz]
                 else:
                     try:
@@ -1673,29 +3868,72 @@ class BinaryBuilder():
                         )
                         raise
 
+                    # Optional PC-relative self-check: after encoding, decode
+                    # the target from the final operand VA and compare it with
+                    # the remapped FI.refTo.  This catches cases like pdftohtml's
+                    # call strlen@plt jumping into .dynstr.  # wjw-add 2026-07-06 fix11
+                    try:
+                        reloc_num = getattr(FI, 'reloc_type_num', None)
+                        if reloc_num is None:
+                            reloc_num = (int(getattr(FI, 'type_bits', 0)) >> 16) & 0xFFFF
+                        is_pc_relative = bool(getattr(FI, 'isRela', False)) or reloc_num in getattr(C, 'X64_PC_REL_RELOCS_NUM', set())
+                        old_ref = int(getattr(FI, 'refTo')) if hasattr(FI, 'refTo') else None
+                        if is_pc_relative and old_ref is not None and self._is_address_like_value(old_ref):
+                            expected_target = self._delete_shift_va(old_ref) if getattr(self, '_delete_shift_va', None) is not None else old_ref
+                            signed_val = struct.unpack(self.getFormat(deref_sz), new_bytes)[0]
+                            decoded_target = int(new_operand_va) + int(deref_sz) + int(signed_val)
+                            if expected_target is not None and int(decoded_target) != int(expected_target):
+                                msg = (
+                                    "[TEXT-PCREL-VERIFY-FAIL] tag=%s off=0x%x oldVA=0x%x newOperandVA=0x%x "
+                                    "decodedTarget=0x%x expectedTarget=0x%x reloc=%s target=%s"
+                                    % (
+                                        tag,
+                                        off,
+                                        int(getattr(FI, 'VA', 0)),
+                                        int(new_operand_va),
+                                        int(decoded_target),
+                                        int(expected_target),
+                                        str(getattr(FI, 'reloc_type', '')),
+                                        str(getattr(FI, 'target', '')),
+                                    )
+                                )
+                                if strict_text_fixups:
+                                    raise RuntimeError(msg)
+                                logging.warning(msg)
+                    except RuntimeError:
+                        raise
+                    except Exception as e:
+                        if debug_text_fixups:
+                            logging.warning(
+                                "[%s] text PC-relative verify skipped: off=0x%x err=%s",
+                                tag, off, str(e),
+                            )
+
                     self.instBin += new_bytes
 
                     old_bytes = textSection[off:off + deref_sz]
                     if old_bytes != new_bytes:
                         patch_stats['patched'] += 1
-                        # Verbose per-fixup logging is intentionally disabled
-                        # for benchmark performance.  # wjw-mod 7.1 fix10
-                        # logging.debug(
-                        #     "[%s] patch text fixup off=0x%x VA=0x%x size=%d old=%s new=%s target=%s",
-                        #     tag,
-                        #     off,
-                        #     int(getattr(FI, 'VA', 0)),
-                        #     deref_sz,
-                        #     old_bytes.hex(),
-                        #     new_bytes.hex(),
-                        #     str(getattr(FI, 'target', '')),
-                        # )
+                        if debug_text_fixups:
+                            logging.warning(
+                                "[TEXT-FIXUP-PATCHED] tag=%s off=0x%x oldVA=0x%x newOperandVA=0x%x size=%d old=%s new=%s reloc=%s target=%s",
+                                tag,
+                                off,
+                                int(getattr(FI, 'VA', 0)),
+                                int(new_operand_va),
+                                deref_sz,
+                                old_bytes.hex(),
+                                new_bytes.hex(),
+                                str(getattr(FI, 'reloc_type', '')),
+                                str(getattr(FI, 'target', '')),
+                            )
                     else:
                         patch_stats['unchanged'] += 1
 
                 emitted += deref_sz
                 pos = off + deref_sz
 
+            _log_pcrel_probe('raw-gap-after-last-fixup', tag, pos, end)  # wjw-add 2026-07-07
             self.instBin += textSection[pos:end]
             emitted += end - pos
             return emitted
@@ -1719,7 +3957,7 @@ class BinaryBuilder():
 
         # Step 2) kept BBs in shrink area.
         before_bbls = len(self.instBin)
-        kept_count = 0  # wjw-add 7.1 fix10
+        kept_count = 0  # wjw-add 2026-07-06 fix10
 
         for BBL in kept:
             secOff = int(BBL.offsetFromSection)
@@ -1774,13 +4012,24 @@ class BinaryBuilder():
                 % (expected_tail, after_tail - before_tail, emitted_tail)
             )
 
-        text_tail_padding = int(getattr(self, '_wjw_text_tail_padding', 0) or 0)
+        text_tail_padding = int(getattr(self, '_text_tail_padding', 0) or 0)
         if text_tail_padding:
-            logging.info("[wjw-align] append .text tail NOP padding: 0x%x", text_tail_padding)
+            logging.info("[layout-align] append .text tail NOP padding: 0x%x", text_tail_padding)
             self.instBin += b'\x90' * text_tail_padding
 
         total_emitted = len(self.instBin) - text_emit_start
         expected_total = shrink_begin + expected_kept + expected_tail + text_tail_padding
+
+        if probe_offset is not None:  # wjw-add 2026-07-07
+            logging.warning(
+                "[TEXT-PCREL-PROBE-SUMMARY] oldOperandOff=0x%x seen_region=%s metadata_candidate=%s metadata_patched=%s raw_copy_seen=%s final_status=%s",
+                int(probe_offset),
+                str(probe_state.get('seen_region')),
+                str(probe_state.get('metadata_candidate')),
+                str(probe_state.get('metadata_patched')),
+                str(probe_state.get('raw_copy_seen')),
+                str(probe_state.get('status')),
+            )
 
         logging.info(
             "[TEXT-DEBUG] text fixup summary: patched=%d unchanged=%d kept_original=%d overlap_skipped=%d regions=%d regions_with_fixups=%d fixups_visited=%d",
@@ -1805,7 +4054,7 @@ class BinaryBuilder():
                 % (expected_total, total_emitted)
             )
 
-    def patchDataSection(self, sectionChunk, fixups):  # wjw-mod 7.1
+    def patchDataSection(self, sectionChunk, fixups):  # wjw-mod 2026-07-06
         """
         Patches all collected fixups in .rodata/.data/.data.rel.ro section.
 
@@ -1826,7 +4075,7 @@ class BinaryBuilder():
             for i, FI in enumerate(fixups):
                 refSz = FI.derefSz
                 fallback = FI.newRefVal
-                newRefVal = self._wjw_compute_fixup_new_ref_val(FI, fallback)
+                newRefVal = self._compute_fixup_new_ref_value(FI, fallback)
 
                 self.instBin += struct.pack(self.getFormat(refSz), newRefVal)
                 pos += refSz
@@ -1843,9 +4092,9 @@ class BinaryBuilder():
         self.instBin += sectionChunk[pos:]
 
     # ------------------------------------------------------------
-    # Original patchRelocationSection kept for reference.  # wjw-mod 7.1
+    # Original patchRelocationSection kept for reference.  # wjw-mod 2026-07-06
     # ------------------------------------------------------------
-#     def patchRelocationSection(self, secName, sectionChunk, shift_va):  # wjw-mod 7.1 original kept commented
+#     def patchRelocationSection(self, secName, sectionChunk, shift_va):  # wjw-mod 2026-07-06 original kept commented
 #         """ Patches all relocation entries for .rela.[dyn|plt] section """
 #         def _get_reloc_entries(r):
 #             return r['r_offset'], r['r_addend'], r['r_info_type'], r['r_info_sym']
@@ -1939,7 +4188,7 @@ class BinaryBuilder():
 #         self.memo.numRelocPatch += patchCtr
 #
 
-    def patchRelocationSection(self, secName, sectionChunk, shift_va):  # wjw-mod 7.1
+    def patchRelocationSection(self, secName, sectionChunk, shift_va):  # wjw-mod 2026-07-06
         """
         Patch relocation entries for .rela.dyn / .rela.plt in delete mode.
 
@@ -2293,9 +4542,9 @@ class BinaryBuilder():
     #     # self.memo.numFiniArrayPatch += patchCtr
 
     # ------------------------------------------------------------
-    # Original patchInitArray kept for reference.  # wjw-mod 7.1 fix2
+    # Original patchInitArray kept for reference.  # wjw-mod 2026-07-06 fix2
     # ------------------------------------------------------------
-#     def patchInitArray(self, secName, sectionChunk, fixups):  # wjw-mod 7.1 fix2 original kept commented
+#     def patchInitArray(self, secName, sectionChunk, fixups):  # wjw-mod 2026-07-06 fix2 original kept commented
 #         """ Patches '.init_array' section in place.
 #
 #         The size of .init_array must remain unchanged.  Therefore, we first copy
@@ -2364,7 +4613,7 @@ class BinaryBuilder():
 #
 #
 
-    def patchInitArray(self, secName, sectionChunk, fixups):  # wjw-mod 7.1 fix2
+    def patchInitArray(self, secName, sectionChunk, fixups):  # wjw-mod 2026-07-06 fix2
         """
         Patch .init_array in place.
 
@@ -2401,8 +4650,8 @@ class BinaryBuilder():
                     initBar += 1
                     continue
 
-                if self._wjw_is_address_like_value(getattr(FI, 'refTo', 0)):
-                    newRefTo = self._wjw_shift_va(int(FI.refTo))
+                if self._is_address_like_value(getattr(FI, 'refTo', 0)):
+                    newRefTo = self._delete_shift_va(int(FI.refTo))
                     if newRefTo is None:
                         raise RuntimeError(
                             "[%s] init_array target falls into deleted range: 0x%x" %
@@ -2438,9 +4687,9 @@ class BinaryBuilder():
         self.memo.numInitArrayPatch += patchCtr
 
     # ------------------------------------------------------------
-    # Original patchFiniArray kept for reference.  # wjw-mod 7.1 fix2
+    # Original patchFiniArray kept for reference.  # wjw-mod 2026-07-06 fix2
     # ------------------------------------------------------------
-#     def patchFiniArray(self, secName, sectionChunk, fixups):  # wjw-mod 7.1 fix2 original kept commented
+#     def patchFiniArray(self, secName, sectionChunk, fixups):  # wjw-mod 2026-07-06 fix2 original kept commented
 #         """ Patches '.fini_array' section in place.
 #
 #         The size of .fini_array must remain unchanged.  This mirrors
@@ -2509,9 +4758,9 @@ class BinaryBuilder():
 #         # self.memo.numFiniArrayPatch += patchCtr
 #
 #     # ------------------------------------------------------------
-#     # Original patchEhframe kept for reference.  # wjw-mod 7.1
+#     # Original patchEhframe kept for reference.  # wjw-mod 2026-07-06
 #     # ------------------------------------------------------------
-# #     def patchEhframe(self, secName, sectionChunk):  # wjw-mod 7.1 original kept commented
+# #     def patchEhframe(self, secName, sectionChunk):  # wjw-mod 2026-07-06 original kept commented
 # #         """
 # #         Here patches a .eh_frame section, which contains the information to unwind the stack
 # #             - Has the same structure with .debug_frame, which follows DWARF format
@@ -2620,7 +4869,7 @@ class BinaryBuilder():
 # #
 #
 
-    def patchFiniArray(self, secName, sectionChunk, fixups):  # wjw-mod 7.1 fix2
+    def patchFiniArray(self, secName, sectionChunk, fixups):  # wjw-mod 2026-07-06 fix2
         """
         Patch .fini_array in place.
 
@@ -2656,8 +4905,8 @@ class BinaryBuilder():
                     finiBar += 1
                     continue
 
-                if self._wjw_is_address_like_value(getattr(FI, 'refTo', 0)):
-                    newRefTo = self._wjw_shift_va(int(FI.refTo))
+                if self._is_address_like_value(getattr(FI, 'refTo', 0)):
+                    newRefTo = self._delete_shift_va(int(FI.refTo))
                     if newRefTo is None:
                         raise RuntimeError(
                             "[%s] fini_array target falls into deleted range: 0x%x" %
@@ -2692,14 +4941,14 @@ class BinaryBuilder():
         logging.info("Fini(hex) = %s", " ".join(f"{b:02x}" for b in out))
         # Keep original report structure unchanged.
 
-    def patchEhframe(self, secName, sectionChunk):  # wjw-mod 7.1
+    def patchEhframe(self, secName, sectionChunk):  # wjw-mod 2026-07-06
         """
         Patch .eh_frame FDE initial_location with the final VA map.
 
         The original implementation used the old .eh_frame VA as the PC-relative
         base.  In delete mode, .eh_frame itself may shift, and the final layout
         may include .text tail padding.  This version uses the final shifted
-        .eh_frame VA and shifts every mapped FDE PC through self._wjw_shift_va.
+        .eh_frame VA and shifts every mapped FDE PC through self._delete_shift_va.
         """
         pos, frameLen = 0, 0
         cie, fde = 0, 0
@@ -2707,7 +4956,7 @@ class BinaryBuilder():
 
         LEN_SZ = SZ[FMT.INT]
         ehframe = [x for x in self.updatedSections if x.name == secName][0]
-        shift_va = getattr(self, '_wjw_shift_va', None)
+        shift_va = getattr(self, '_delete_shift_va', None)
         new_ehframe_va = shift_va(ehframe.va) if shift_va else ehframe.va
         if new_ehframe_va is None:
             raise RuntimeError("[%s] .eh_frame VA falls into deleted range: 0x%x" % (secName, ehframe.va))
@@ -2729,7 +4978,7 @@ class BinaryBuilder():
                 addr_range = self.UPK(FMT.INT, entry[12:12 + LEN_SZ])
 
                 newPc = pc
-                if shift_va and self._wjw_is_address_like_value(pc):
+                if shift_va and self._is_address_like_value(pc):
                     shifted_pc = shift_va(pc)
                     if shifted_pc is None:
                         logging.warning("[%s] FDE PC points into deleted range: 0x%x; keep original entry", secName, pc)
@@ -2763,9 +5012,9 @@ class BinaryBuilder():
         self.memo.numEhframePatch = patchCtr
 
     # ------------------------------------------------------------
-    # Original patchEhframeHdr kept for reference.  # wjw-mod 7.1
+    # Original patchEhframeHdr kept for reference.  # wjw-mod 2026-07-06
     # ------------------------------------------------------------
-#     def patchEhframeHdr(self, secName, sectionChunk):  # wjw-mod 7.1 original kept commented
+#     def patchEhframeHdr(self, secName, sectionChunk):  # wjw-mod 2026-07-06 original kept commented
 #         """
 #         .eh_frame_hdr
 #             Contains a table of pairs(initial location, ptr to the FDE in .eh_frame)
@@ -2909,7 +5158,7 @@ class BinaryBuilder():
 #         self.memo.numEhframeHdrPatch = patchCtr
 #
 
-    def patchEhframeHdr(self, secName, sectionChunk):  # wjw-mod 7.1
+    def patchEhframeHdr(self, secName, sectionChunk):  # wjw-mod 2026-07-06
         """
         Patch .eh_frame_hdr using the final VA map.
 
@@ -2963,7 +5212,7 @@ class BinaryBuilder():
             return newLoc
 
         ehframeHdr = [x for x in self.updatedSections if x.name == secName][0]
-        shift_va = getattr(self, '_wjw_shift_va', None)
+        shift_va = getattr(self, '_delete_shift_va', None)
         old_hdr_va = ehframeHdr.va
         new_hdr_va = shift_va(old_hdr_va) if shift_va else old_hdr_va
         if new_hdr_va is None:
@@ -2997,7 +5246,7 @@ class BinaryBuilder():
             pos += 4
 
             newFunc = targetFunc
-            if shift_va and self._wjw_is_address_like_value(targetFunc):
+            if shift_va and self._is_address_like_value(targetFunc):
                 shifted_func = shift_va(targetFunc)
                 if shifted_func is None:
                     logging.warning("[%s] eh_frame_hdr function target deleted: 0x%x; keep original", secName, targetFunc)
@@ -3007,7 +5256,7 @@ class BinaryBuilder():
                 newFunc = self.EI.getBBlByVA(targetFunc).newVA
 
             newFDE = targetFDE
-            if shift_va and self._wjw_is_address_like_value(targetFDE):
+            if shift_va and self._is_address_like_value(targetFDE):
                 shifted_fde = shift_va(targetFDE)
                 if shifted_fde is not None:
                     newFDE = shifted_fde
@@ -3184,9 +5433,9 @@ class BinaryBuilder():
         self.instBin += sectionChunk[pos:]
 
     # ------------------------------------------------------------
-    # Original patchInitSection kept for reference.  # wjw-mod 7.1 fix2
+    # Original patchInitSection kept for reference.  # wjw-mod 2026-07-06 fix2
     # ------------------------------------------------------------
-#     def patchInitSection(self, sectionChunk, fixups):  # wjw-mod 7.1 fix2 original kept commented
+#     def patchInitSection(self, sectionChunk, fixups):  # wjw-mod 2026-07-06 fix2 original kept commented
 #         """
 #         Patches all collected fixups in the .init section
 #         :param sectionChunk:
@@ -3229,7 +5478,7 @@ class BinaryBuilder():
 #         logging.info("Init(hex) = %s", " ".join(f"{b:02x}" for b in init_bytes))
 #
 
-    def patchInitSection(self, sectionChunk, fixups):  # wjw-mod 7.1 fix2
+    def patchInitSection(self, sectionChunk, fixups):  # wjw-mod 2026-07-06 fix2
         """
         Patch collected fixups in the .init section.
 
@@ -3255,7 +5504,7 @@ class BinaryBuilder():
             for i, FI in enumerate(fixups):
                 refSz = FI.derefSz
                 fallback = FI.newRefVal
-                newRefVal = self._wjw_compute_fixup_new_ref_val(FI, fallback)
+                newRefVal = self._compute_fixup_new_ref_value(FI, fallback)
 
                 packed = struct.pack(self.getFormat(refSz), newRefVal)
                 self.instBin += packed
@@ -3491,9 +5740,9 @@ class BinaryBuilder():
         logging.info("[%s] patched %d pointer entries", secName, patchCtr)
 
     # ------------------------------------------------------------
-    # Original instrumentBin kept for reference.  # wjw-mod 7.1
+    # Original instrumentBin kept for reference.  # wjw-mod 2026-07-06
     # ------------------------------------------------------------
-#     def instrumentBin(self, origBin, emittedBin, isSymbolUpdate, ranges):  # wjw-mod 7.1 original kept commented
+#     def instrumentBin(self, origBin, emittedBin, isSymbolUpdate, ranges):  # wjw-mod 2026-07-06 original kept commented
 #         """
 #         Rebuild the ELF binary in original file-offset order.
 #
@@ -4249,7 +6498,7 @@ class BinaryBuilder():
 #         self.writeBin(origBin, emittedBin)
 #
 
-    def instrumentBin(self, origBin, emittedBin, isSymbolUpdate, ranges):  # wjw-mod 7.1
+    def instrumentBin(self, origBin, emittedBin, isSymbolUpdate, ranges):  # wjw-mod 2026-07-06
         """
         Rebuild the ELF binary in original file-offset order.
 
@@ -4390,21 +6639,21 @@ class BinaryBuilder():
 
         deleted_file_bytes = sum(e - s for s, e in del_file_ranges)
 
-        # Padding-aware layout repair.  # wjw-add 7.1
+        # Padding-aware layout repair.  # wjw-add 2026-07-06
         # Instead of forcing each benchmark script to drop ranges until the
         # total deletion size is aligned, binaryBuilder keeps all delete ranges
         # and appends NOP padding to the end of .text.  Later sections are then
         # shifted by (deleted_file_bytes - text_tail_padding), preserving their
         # section alignment constraints under the current compacted-layout model.
-        layout_align = self._wjw_compute_post_text_layout_alignment(text_file_end, text_va_end)
+        layout_align = self._compute_post_text_layout_alignment(text_file_end, text_va_end)
         text_tail_padding = deleted_file_bytes % layout_align if deleted_file_bytes else 0
 
-        self._wjw_text_tail_padding = text_tail_padding
-        self._wjw_text_file_end = text_file_end
-        self._wjw_text_va_end = text_va_end
+        self._text_tail_padding = text_tail_padding
+        self._text_file_end = text_file_end
+        self._text_va_end = text_va_end
 
         logging.info(
-            "[wjw-align] deleted_file_bytes=0x%x layout_align=%d text_tail_padding=0x%x net_shift=0x%x",
+            "[layout-align] deleted_file_bytes=0x%x layout_align=%d text_tail_padding=0x%x net_shift=0x%x",
             deleted_file_bytes,
             layout_align,
             text_tail_padding,
@@ -4440,18 +6689,18 @@ class BinaryBuilder():
 
             return x - rb
 
-        def add_text_tail_padding_if_needed(x, boundary):  # wjw-add 7.1
+        def add_text_tail_padding_if_needed(x, boundary):  # wjw-add 2026-07-06
             if text_tail_padding and x >= boundary:
                 return text_tail_padding
             return 0
 
-        def shift_file_with_padding(x):  # wjw-add 7.1
+        def shift_file_with_padding(x):  # wjw-add 2026-07-06
             y = shift_addr_with_ranges(x, del_file_ranges)
             if y is None:
                 return None
             return y + add_text_tail_padding_if_needed(x, text_file_end)
 
-        def shift_va_with_padding(x):  # wjw-add 7.1
+        def shift_va_with_padding(x):  # wjw-add 2026-07-06
             y = shift_addr_with_ranges(x, ranges_va)
             if y is None:
                 return None
@@ -4486,7 +6735,7 @@ class BinaryBuilder():
 
             return x - rb
 
-        def shift_file_boundary_with_padding(x):  # wjw-add 7.1
+        def shift_file_boundary_with_padding(x):  # wjw-add 2026-07-06
             y = shift_boundary_with_ranges(x, del_file_ranges)
             if y is None:
                 return None
@@ -4501,8 +6750,8 @@ class BinaryBuilder():
         # File boundary shift.
         shift_file_boundary = lambda x: shift_file_boundary_with_padding(x)
 
-        # Expose final VA mapping to section patchers.  # wjw-add 7.1
-        self._wjw_shift_va = shift_va
+        # Expose final VA mapping to section patchers.  # wjw-add 2026-07-06
+        self._delete_shift_va = shift_va
 
         def expected_new_file_boundary(old_off):
             return shift_file_boundary(old_off)
@@ -4625,7 +6874,7 @@ class BinaryBuilder():
 
             for i in range(shnum):
                 off = i * shentsz
-                sec_name = ELF.get_section(i).name  # wjw-add 7.1
+                sec_name = ELF.get_section(i).name  # wjw-add 2026-07-06
 
                 (sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size,
                  sh_link, sh_info, sh_addralign, sh_entsize) = struct.unpack_from(
@@ -4650,10 +6899,10 @@ class BinaryBuilder():
                     new_size = sh_size - overlap_len(
                         sh_offset, sh_offset + sh_size, del_file_ranges
                     )
-                    if sec_name == C.SEC_TEXT and text_tail_padding:  # wjw-mod 7.1
+                    if sec_name == C.SEC_TEXT and text_tail_padding:  # wjw-mod 2026-07-06
                         new_size += text_tail_padding
                         logging.info(
-                            "[wjw-align] .text sh_size includes tail padding: +0x%x",
+                            "[layout-align] .text sh_size includes tail padding: +0x%x",
                             text_tail_padding
                         )
 
@@ -4896,15 +7145,15 @@ class BinaryBuilder():
             elif layoutName == C.SEC_TEXT:
                 self.patchCodeSection(sectionChunk)
 
-                # .text tail padding is emitted inside patchCodeSection().  # wjw-mod 7.1 fix9
-                # Do not append it here again; otherwise .text grows by text_tail_padding twice.  # wjw-mod 7.1 fix9
-                # Original duplicate padding append kept for reference.  # wjw-mod 7.1 fix9
-                # if text_tail_padding:  # wjw-mod 7.1 fix9 original kept commented
-                #     self.instBin += b"\x90" * text_tail_padding  # wjw-mod 7.1 fix9 original kept commented
-                #     logging.info(  # wjw-mod 7.1 fix9 original kept commented
-                #         "[wjw-align] appended 0x%x NOP bytes at end of .text",  # wjw-mod 7.1 fix9 original kept commented
-                #         text_tail_padding  # wjw-mod 7.1 fix9 original kept commented
-                #     )  # wjw-mod 7.1 fix9 original kept commented
+                # .text tail padding is emitted inside patchCodeSection().  # wjw-mod 2026-07-06 fix9
+                # Do not append it here again; otherwise .text grows by text_tail_padding twice.  # wjw-mod 2026-07-06 fix9
+                # Original duplicate padding append kept for reference.  # wjw-mod 2026-07-06 fix9
+                # if text_tail_padding:  # wjw-mod 2026-07-06 fix9 original kept commented
+                #     self.instBin += b"\x90" * text_tail_padding  # wjw-mod 2026-07-06 fix9 original kept commented
+                #     logging.info(  # wjw-mod 2026-07-06 fix9 original kept commented
+                #         "[layout-align] appended 0x%x NOP bytes at end of .text",  # wjw-mod 2026-07-06 fix9 original kept commented
+                #         text_tail_padding  # wjw-mod 2026-07-06 fix9 original kept commented
+                #     )  # wjw-mod 2026-07-06 fix9 original kept commented
 
             elif layoutName == C.SEC_PLT or layoutName in(".plt", "plt.got", ".plt.sec"):
                 self.patchPltSection(layoutName, sectionChunk, shift_va)
